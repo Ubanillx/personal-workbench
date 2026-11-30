@@ -1,9 +1,9 @@
 {
   "meta": {
-    "generatedAt": "2026-11-27T09:59:37.562Z",
+    "generatedAt": "2026-11-30T07:09:07.355Z",
     "entry": "npm run serve",
     "node": "22.22.2",
-    "caseCount": 428
+    "caseCount": 429
   },
   "responses": [
     {
@@ -8039,6 +8039,34 @@
         "error": {
           "code": "VALIDATION_ERROR",
           "message": "当前筛选下没有可导出的订单"
+        }
+      }
+    },
+    {
+      "name": "orders.template.anon",
+      "role": "anon",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders/template"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
         }
       }
     },

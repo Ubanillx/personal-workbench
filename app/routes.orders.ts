@@ -6,6 +6,7 @@ export const orderTrackingRoutes = [
   route("api/orders", "routes/api.orders.ts"),
   route("api/orders/import", "routes/api.orders.import.ts"),
   route("api/orders/export", "routes/api.orders.export.ts"),
+  route("api/orders/template", "routes/api.orders.template.ts"),
   route("api/orders/receivers", "routes/api.orders.receivers.ts"),
   route("api/orders/collaboration-requests", "routes/api.orders.collaboration-requests.ts"),
 ] satisfies RouteConfig;

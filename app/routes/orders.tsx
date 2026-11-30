@@ -10,6 +10,7 @@ import {
   DatePicker,
   Descriptions,
   Drawer,
+  Dropdown,
   Empty,
   Flex,
   Input,
@@ -28,8 +29,8 @@ import {
   CheckCircleFilled,
   DownloadOutlined,
   FileExcelOutlined,
+  MoreOutlined,
   ReloadOutlined,
-  StopOutlined,
   TeamOutlined,
 } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
@@ -58,7 +59,7 @@ import {
 } from "../lib/order-tracking/store.server";
 import { requireUserOrRedirect } from "../lib/ui.server";
 
-type View = "summary" | "board";
+type View = "summary" | "board" | "stuck";
 type Dimension = "order" | "customer" | "factory" | "salesperson" | "tracker" | "month";
 
 const DIMENSIONS: Array<{ value: Dimension; label: string }> = [
@@ -92,7 +93,8 @@ const EVENT_LABEL: Record<string, string> = {
 export async function loader({ request }: { request: Request }) {
   const user = requireUserOrRedirect(request);
   const url = new URL(request.url);
-  const view: View = url.searchParams.get("view") === "board" ? "board" : "summary";
+  const requestedView = url.searchParams.get("view");
+  const view: View = requestedView === "board" ? "board" : requestedView === "stuck" ? "stuck" : "summary";
   const requestedDim = url.searchParams.get("dim") ?? "order";
   const dim: Dimension = DIMENSIONS.some((item) => item.value === requestedDim) ? (requestedDim as Dimension) : "order";
   const filters: OrderFilters = {
@@ -301,7 +303,7 @@ export default function OrdersPage(): React.ReactElement {
 
       {data.view === "summary" ? (
         <SummaryTable orders={data.orders} onOpen={openOrder} showOrg={data.canViewAllOrgs} />
-      ) : (
+      ) : data.view === "board" ? (
         <Board
           orders={data.orders}
           dim={data.dim}
@@ -314,6 +316,8 @@ export default function OrdersPage(): React.ReactElement {
             ])
           }
         />
+      ) : (
+        <StuckTable orders={data.orders} onOpen={openOrder} showOrg={data.canViewAllOrgs} />
       )}
 
       <Drawer
@@ -474,6 +478,7 @@ function OrderFilterBar({
             options={[
               { value: "summary", label: "汇总表" },
               { value: "board", label: "看板" },
+              { value: "stuck", label: "卡点" },
             ]}
             onChange={onViewChange}
           />
@@ -618,6 +623,137 @@ function SummaryTable({
       ) : (
         <Empty description="还没有订单。到「任务进展」或右上角「导入跟单表」上传亿星导出的跟单表。" />
       )}
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ 卡点 */
+
+type StuckRow = {
+  key: string;
+  orderId: string;
+  contract: string;
+  factory: string;
+  orgName: string;
+  nodeName: string;
+  assigneeName: string;
+  dueDate: string | null;
+  overdueDays: number;
+  blocked: boolean;
+  blockedBy: string;
+  trackerName: string;
+  salespersonName: string;
+};
+
+/**
+ * 卡点视图：按负责人汇总「逾期未完成」与「前置未完成」的节点。
+ * 销售员用这个视图判断哪些同事在订单的哪一步停住了；口径与订单详情一致。
+ */
+function StuckTable({
+  orders,
+  onOpen,
+  showOrg,
+}: {
+  orders: OrderRow[];
+  onOpen: (id: string) => void;
+  showOrg: boolean;
+}): React.ReactElement {
+  const rows = useMemo<StuckRow[]>(() => {
+    const list: StuckRow[] = [];
+    for (const order of orders) {
+      for (const node of order.nodes) {
+        if (!node.isMounted || node.status === "done" || node.status === "skipped") continue;
+        if (!node.overdueDays && !node.blocked) continue;
+        list.push({
+          key: `${order.id}:${node.id}`,
+          orderId: order.id,
+          contract: order.contract,
+          factory: order.factory,
+          orgName: order.orgName,
+          nodeName: node.name,
+          assigneeName: node.assigneeName || "未指派",
+          dueDate: node.dueDate,
+          overdueDays: node.overdueDays,
+          blocked: node.blocked,
+          blockedBy: node.blockedBy.map((item) => item.name).join("、"),
+          trackerName: order.trackerName,
+          salespersonName: order.salespersonName,
+        });
+      }
+    }
+    return list.toSorted((a, b) => a.assigneeName.localeCompare(b.assigneeName, "zh-CN") || b.overdueDays - a.overdueDays);
+  }, [orders]);
+
+  const people = new Set(rows.map((row) => row.assigneeName)).size;
+  const orderCount = new Set(rows.map((row) => row.orderId)).size;
+
+  const columns = useMemo<TableColumnsType<StuckRow>>(() => {
+    const base: TableColumnsType<StuckRow> = [
+      {
+        title: "负责人",
+        dataIndex: "assigneeName",
+        key: "assigneeName",
+        width: 130,
+        render: (value: string) => (value === "未指派" ? <Tag>未指派</Tag> : <Typography.Text strong>{value}</Typography.Text>),
+      },
+      {
+        title: "卡点",
+        key: "state",
+        width: 130,
+        render: (_value, row) =>
+          row.overdueDays ? (
+            <Tag color="error">逾期 {row.overdueDays} 天</Tag>
+          ) : (
+            <Tooltip title={`等待前置：${row.blockedBy || "—"}`}>
+              <Tag color="gold">待前置</Tag>
+            </Tooltip>
+          ),
+      },
+      { title: "节点", dataIndex: "nodeName", key: "nodeName", width: 150 },
+      {
+        title: "订单",
+        key: "order",
+        width: 250,
+        render: (_value, row) => (
+          <Space size={4}>
+            <Typography.Link onClick={() => onOpen(row.orderId)}>{row.contract}</Typography.Link>
+            {row.factory ? <Typography.Text type="secondary">{row.factory}</Typography.Text> : null}
+          </Space>
+        ),
+      },
+      { title: "截止", dataIndex: "dueDate", key: "dueDate", width: 110, render: (value: string | null) => value ?? "—" },
+      { title: "跟单员", dataIndex: "trackerName", key: "trackerName", width: 110, render: (value: string) => value || "—" },
+      {
+        title: "销售员",
+        dataIndex: "salespersonName",
+        key: "salespersonName",
+        width: 130,
+        render: (value: string) => value || "—",
+      },
+    ];
+    if (showOrg) {
+      base.push({ title: "所属组织", dataIndex: "orgName", key: "orgName", width: 150, render: (value: string) => value || "—" });
+    }
+    return base;
+  }, [onOpen, showOrg]);
+
+  const table = useMemo(() => dataTable<StuckRow>({ columns }), [columns]);
+
+  return (
+    <Card>
+      <Flex vertical gap="small">
+        <Flex gap="small" wrap align="center">
+          <Typography.Text type="secondary">卡点口径：未完成且已过截止日，或前置节点未完成（「不适用」不计）。</Typography.Text>
+          <Tag color="error">{rows.length} 个卡点</Tag>
+          <Tag>{people} 位同事</Tag>
+          <Tag>{orderCount} 张订单</Tag>
+        </Flex>
+        {rows.length ? (
+          <Table<StuckRow> {...table} rowKey="key" size="small" dataSource={rows} pagination={{ ...paginationBase, defaultPageSize: 20 }} />
+        ) : (
+          <Empty description="暂无逾期或等待前置的节点。" />
+        )}
+      </Flex>
     </Card>
   );
 }
@@ -773,51 +909,127 @@ function OrderDetail({
   const productNodes = order.nodes.filter((node) => node.department === "product").toSorted((a, b) => a.seq - b.seq);
   const assignOptions = assignees.map((item) => ({ value: item.id, label: item.label }));
   const sensitive = order.crossOrg ? "仅所属组织可见" : null;
+  const { modal } = AntdApp.useApp();
+  // 取消二次确认后强制重挂行，让受控的勾选框 / 负责人下拉回退到服务端状态，避免界面先行变化
+  const [resetTick, setResetTick] = useState(0);
+
+  const confirmNodeAction = (title: string, content: string, run: () => void): void => {
+    modal.confirm({
+      title,
+      content,
+      okText: "确认",
+      cancelText: "取消",
+      onOk: run,
+      onCancel: () => setResetTick((tick) => tick + 1),
+    });
+  };
+
+  const assignLabel = (node: OrderNodeRow, assigneeId: string): string =>
+    assignOptions.find((item) => item.value === assigneeId)?.label ?? (node.assigneeId === assigneeId ? node.assigneeName : "") ?? "";
 
   const renderNode = (node: OrderNodeRow): React.ReactElement => {
     const editable = canEditNode(me, order, node);
     const canAssign = canAssignNode(me, order, node);
     const tone = nodeTone(node);
+    const skipped = node.status === "skipped";
+    const metaText = [
+      node.dueDate ? `截止 ${node.dueDate}` : "",
+      node.status === "done" && node.completedAt
+        ? `${node.completedByName || "—"} · ${dayjs(node.completedAt).format("YYYY-MM-DD HH:mm")}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    // 当前负责人可能来自其他部门、不在本账号的候选列表里：补一条同名选项，绝不回显原始 id
+    const nodeAssignOptions =
+      node.assigneeId && !assignOptions.some((item) => item.value === node.assigneeId)
+        ? [...assignOptions, { value: node.assigneeId, label: node.assigneeName || "已指派" }]
+        : assignOptions;
+    const moreMenu = (
+      <Dropdown
+        trigger={["click"]}
+        disabled={busy}
+        menu={{
+          items: [
+            {
+              key: "skip",
+              label: skipped ? "恢复为待办" : "标记不适用",
+            },
+          ],
+          onClick: ({ key }) => {
+            if (key !== "skip") return;
+            confirmNodeAction(
+              skipped ? "确认恢复节点" : "确认标记不适用",
+              skipped
+                ? `确认将「${node.name}」恢复为待办？恢复后重新计入完成率。`
+                : `确认将「${node.name}」标记为不适用？不适用节点不计入完成率。`,
+              () => onSubmit(order, node, skipped ? "restore" : "skip"),
+            );
+          },
+        }}
+      >
+        <Button type="text" size="small" icon={<MoreOutlined />} disabled={busy} aria-label="更多操作" />
+      </Dropdown>
+    );
     return (
-      <Flex key={node.code} vertical gap={4} style={{ padding: "8px 0", borderBottom: "1px solid var(--ant-color-split)" }}>
-        <Flex align="center" justify="space-between" gap="small">
+      <Flex
+        key={`${node.code}:${resetTick}`}
+        vertical
+        gap={4}
+        style={{ padding: "8px 0", borderBottom: "1px solid var(--ant-color-split)" }}
+      >
+        <Flex align="center" justify="space-between" gap="small" wrap>
           <Space size="small" wrap>
             {node.department === "product" && !node.isMounted ? <Tag color="default">未挂载</Tag> : null}
             <Checkbox
               checked={node.status === "done"}
-              disabled={!editable || busy || node.status === "skipped" || (node.blocked && node.status !== "done")}
-              onChange={(event) => onSubmit(order, node, event.target.checked ? "complete" : "reopen")}
+              disabled={!editable || busy || skipped || (node.blocked && node.status !== "done")}
+              onChange={(event) => {
+                const nextDone = event.target.checked;
+                confirmNodeAction(
+                  nextDone ? "确认完成节点" : "确认重开节点",
+                  `确认将「${node.name}」标记为${nextDone ? "已完成" : "待办"}？`,
+                  () => onSubmit(order, node, nextDone ? "complete" : "reopen"),
+                );
+              }}
             >
               <Typography.Text strong>{node.name}</Typography.Text>
             </Checkbox>
-            <Button
-              size="small"
-              type="text"
-              icon={<StopOutlined />}
-              disabled={!editable || busy}
-              onClick={() => onSubmit(order, node, node.status === "skipped" ? "restore" : "skip")}
-            >
-              {node.status === "skipped" ? "恢复" : "不适用"}
-            </Button>
-            <Tag color={tone.color}>{tone.label}</Tag>
-            {node.dueDate ? <Typography.Text type="secondary">截止 {node.dueDate}</Typography.Text> : null}
-            {node.status === "done" && node.completedAt ? (
-              <Typography.Text type="secondary">
-                {node.completedByName || "—"} · {dayjs(node.completedAt).format("YYYY-MM-DD HH:mm")}
-              </Typography.Text>
-            ) : null}
           </Space>
-          <Select
-            size="small"
-            allowClear
-            showSearch={{ optionFilterProp: "label" }}
-            placeholder="未指派"
-            style={{ width: 180 }}
-            {...(node.assigneeId ? { value: node.assigneeId } : {})}
-            options={assignOptions}
-            disabled={!canAssign || busy}
-            onChange={(value) => onSubmit(order, node, "assign", (value as string | undefined) ?? null)}
-          />
+          <Flex align="center" gap={8} style={{ flexShrink: 0, marginLeft: "auto" }}>
+            <Typography.Text
+              type="secondary"
+              {...(metaText ? { ellipsis: { tooltip: metaText } } : {})}
+              style={{ width: 240, display: "inline-block", textAlign: "right" }}
+            >
+              {metaText || " "}
+            </Typography.Text>
+            <div style={{ width: 110, textAlign: "right", whiteSpace: "nowrap" }}>
+              <Tag color={tone.color}>{tone.label}</Tag>
+            </div>
+            {canAssign ? (
+              <Select
+                size="small"
+                allowClear
+                showSearch={{ optionFilterProp: "label" }}
+                placeholder="未指派"
+                style={{ width: 180 }}
+                {...(node.assigneeId ? { value: node.assigneeId } : {})}
+                options={nodeAssignOptions}
+                disabled={busy}
+                onChange={(value) => {
+                  const nextId = (value as string | undefined) ?? null;
+                  const label = nextId ? assignLabel(node, nextId) : "";
+                  confirmNodeAction(
+                    nextId ? "确认改派节点" : "确认清空责任人",
+                    nextId ? `确认将「${node.name}」改派给 ${label}？` : `确认清空「${node.name}」的责任人？`,
+                    () => onSubmit(order, node, "assign", nextId),
+                  );
+                }}
+              />
+            ) : null}
+            {editable ? moreMenu : null}
+          </Flex>
         </Flex>
         {node.blockedBy.length ? (
           <Alert
@@ -835,9 +1047,11 @@ function OrderDetail({
 
   return (
     <Flex vertical gap="middle">
-      {order.access.readOnly ? (
-        <Alert type="info" showIcon title="领导组只读：可查看全部进度与操作记录，不能修改节点或改派。" />
-      ) : order.crossOrg ? (
+      {order.access.readOnly ? <Alert type="info" showIcon title="领导组只读：可查看全部进度与操作记录，不能修改节点或改派。" /> : null}
+      {order.access.salespersonView ? (
+        <Alert type="info" showIcon title="销售员视角：可查看整单节点、负责人与卡点，节点操作由跟单员或责任人完成。" />
+      ) : null}
+      {!order.access.readOnly && order.crossOrg ? (
         <Alert type="warning" showIcon title="跨组织协作订单：付款方式与特殊操作仅订单所属组织可见。" />
       ) : null}
       <Descriptions

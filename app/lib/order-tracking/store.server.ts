@@ -77,6 +77,8 @@ export type OrderRow = {
     canReassignDept: boolean;
     /** 领导组：全局只读 */
     readOnly: boolean;
+    /** 销售员视角：可见整单进度，但没有节点操作权（除非同时是跟单员/管理者/协作成员） */
+    salespersonView: boolean;
   };
   nodes: OrderNodeRow[];
 };
@@ -291,6 +293,8 @@ export function listOrders(user: User, filters: OrderFilters = {}): OrderRow[] {
         canAssign: !leadership && (user.role === "admin" || (owner && (ownerManager || ownerTracker))),
         canReassignDept: !leadership && user.role === "manager" && !owner && grantOrg.has(id),
         readOnly: leadership,
+        salespersonView:
+          !leadership && user.role !== "admin" && String(row.salespersonId ?? "") === user.id && !ownerManager && !ownerTracker && !granted,
       },
       nodes: [],
     };

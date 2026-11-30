@@ -17,6 +17,8 @@ export type ImportPreviewRow = {
   contract: string;
   factory: string;
   salesperson: string;
+  /** 销售员是否匹配到本组织账号（匹配后作为只读监督归属） */
+  salespersonMatched: boolean;
   customer: string;
   factoryDue: string | null;
   customerEtd: string | null;
@@ -147,6 +149,7 @@ export function previewOrderImport(user: User, buffer: Buffer, orgIdInput: strin
       contract: row.order.customerContractNo,
       factory: row.order.factory,
       salesperson: row.order.salespersonName,
+      salespersonMatched: Boolean(row.order.salespersonName) && people.has(row.order.salespersonName),
       customer: row.order.customerName,
       factoryDue: row.order.factoryContractDue,
       customerEtd: row.order.customerContractEtd,
@@ -157,7 +160,7 @@ export function previewOrderImport(user: User, buffer: Buffer, orgIdInput: strin
       warnings: [
         ...row.warnings,
         ...(row.order.salespersonName && !people.has(row.order.salespersonName)
-          ? [`销售员「${row.order.salespersonName}」未匹配到本组织账号，节点将无人负责`]
+          ? [`销售员「${row.order.salespersonName}」未匹配到本组织账号，无法关联监督归属（节点仍默认由跟单员负责）`]
           : []),
         ...(conflict
           ? [

@@ -15,7 +15,8 @@ export function isLeadershipUser(user: User): boolean {
 
 /**
  * 订单可见性 SQL 判据（列表、通知与日历共用）：
- * admin 全部；领导组全部只读；管理者本组织 + 本组织成员被授权的订单；成员本人导入/被指派/被授权。
+ * admin 全部；领导组全部只读；管理者本组织 + 本组织成员被授权的订单；成员本人导入/被指派/被授权；
+ * 任何角色的**销售员**都能看到自己名下的订单（只读，见 `salespersonView`）。
  */
 export function orderVisibilityClause(user: User, alias = "o"): { clause: string; params: unknown[] } {
   if (user.role === "admin") return { clause: "1=1", params: [] };
@@ -23,12 +24,12 @@ export function orderVisibilityClause(user: User, alias = "o"): { clause: string
   if (organizationKind(user.orgId) === "leadership") return { clause: "1=1", params: [] };
   if (user.role === "manager") {
     return {
-      clause: `(${alias}.org_id=? OR EXISTS (SELECT 1 FROM order_access_grants g JOIN users gu ON gu.id=g.user_id WHERE g.order_id=${alias}.id AND g.revoked_at IS NULL AND gu.org_id=?))`,
-      params: [user.orgId, user.orgId],
+      clause: `(${alias}.org_id=? OR EXISTS (SELECT 1 FROM order_access_grants g JOIN users gu ON gu.id=g.user_id WHERE g.order_id=${alias}.id AND g.revoked_at IS NULL AND gu.org_id=?) OR ${alias}.salesperson_id=?)`,
+      params: [user.orgId, user.orgId, user.id],
     };
   }
   return {
-    clause: `(${alias}.org_id=? AND (${alias}.created_by=? OR EXISTS (SELECT 1 FROM order_nodes n WHERE n.order_id=${alias}.id AND n.assignee_id=?)) OR EXISTS (SELECT 1 FROM order_access_grants g WHERE g.order_id=${alias}.id AND g.user_id=? AND g.revoked_at IS NULL))`,
-    params: [user.orgId, user.id, user.id, user.id],
+    clause: `((${alias}.org_id=? AND (${alias}.created_by=? OR EXISTS (SELECT 1 FROM order_nodes n WHERE n.order_id=${alias}.id AND n.assignee_id=?))) OR EXISTS (SELECT 1 FROM order_access_grants g WHERE g.order_id=${alias}.id AND g.user_id=? AND g.revoked_at IS NULL) OR ${alias}.salesperson_id=?)`,
+    params: [user.orgId, user.id, user.id, user.id, user.id],
   };
 }

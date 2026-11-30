@@ -718,6 +718,7 @@ export const CASES: ContractCase[] = [
   },
   { name: "orders.export.anon", role: "anon", method: "GET", path: "/api/orders/export" },
   { name: "orders.export.memberA.empty", role: "memberA", method: "GET", path: "/api/orders/export" },
+  { name: "orders.template.anon", role: "anon", method: "GET", path: "/api/orders/template" },
   { name: "orders.receivers.anon", role: "anon", method: "GET", path: "/api/orders/receivers" },
   { name: "orders.receivers.memberA", role: "memberA", method: "GET", path: "/api/orders/receivers" },
   { name: "orders.receivers.managerA", role: "managerA", method: "GET", path: "/api/orders/receivers" },

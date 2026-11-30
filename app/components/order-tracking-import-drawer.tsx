@@ -1,7 +1,7 @@
 import type React from "react";
 import { useEffect, useState } from "react";
 import { Alert, App as AntdApp, Button, Drawer, Flex, Select, Space, Table, Tag, Typography, Upload } from "antd";
-import { InboxOutlined } from "@ant-design/icons";
+import { DownloadOutlined, InboxOutlined } from "@ant-design/icons";
 
 type OrgOption = { id: string; name: string };
 
@@ -10,6 +10,7 @@ type PreviewRow = {
   contract: string;
   factory: string;
   salesperson: string;
+  salespersonMatched: boolean;
   customer: string;
   factoryDue: string | null;
   customerEtd: string | null;
@@ -159,7 +160,21 @@ export function OrderTrackingImportDrawer({
     { title: "行号", dataIndex: "row", key: "row", width: 70 },
     { title: "客户合同号", dataIndex: "contract", key: "contract", width: 130 },
     { title: "工厂", dataIndex: "factory", key: "factory", width: 110 },
-    { title: "销售员", dataIndex: "salesperson", key: "salesperson", width: 110 },
+    {
+      title: "销售员",
+      dataIndex: "salesperson",
+      key: "salesperson",
+      width: 150,
+      render: (value: string, row: PreviewRow) =>
+        value ? (
+          <Space size={4}>
+            <span>{value}</span>
+            <Tag color={row.salespersonMatched ? "green" : "default"}>{row.salespersonMatched ? "已关联" : "未匹配"}</Tag>
+          </Space>
+        ) : (
+          "—"
+        ),
+    },
     { title: "客户", dataIndex: "customer", key: "customer", width: 100 },
     { title: "工厂交期", dataIndex: "factoryDue", key: "factoryDue", width: 100, render: (value: string | null) => value ?? "—" },
     { title: "客户ETD", dataIndex: "customerEtd", key: "customerEtd", width: 100, render: (value: string | null) => value ?? "—" },
@@ -206,11 +221,16 @@ export function OrderTrackingImportDrawer({
       }
     >
       <Flex vertical gap="middle">
-        <Typography.Text type="secondary">
-          上传亿星系统导出的《跟单跟进表》（.xls / .xlsx）：第一行分组表头、第二行字段名、第 3 行起是数据。
-          导入前会校验缺列、日期非法与主键重复，失败行会带上行号与原因；确认后按每批 50 单写入。 节点状态按源表「y / 空 /
-          备注文本」生成，客户合同 ETD 与工厂合同交货期分别独立入库。
-        </Typography.Text>
+        <Flex justify="space-between" align="start" gap="middle" wrap>
+          <Typography.Text type="secondary">
+            上传亿星系统导出的《跟单跟进表》（.xls / .xlsx）：第一行分组表头、第二行字段名、第 3 行起是数据。
+            导入前会校验缺列、日期非法与主键重复，失败行会带上行号与原因；确认后按每批 50 单写入。 节点状态按源表「y / 空 /
+            备注文本」生成，客户合同 ETD 与工厂合同交货期分别独立入库。
+          </Typography.Text>
+          <Button icon={<DownloadOutlined />} href="/api/orders/template">
+            下载跟单表模板
+          </Button>
+        </Flex>
 
         {isAdmin ? (
           <Space align="center">
