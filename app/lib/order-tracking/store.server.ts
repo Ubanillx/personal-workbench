@@ -641,16 +641,57 @@ export function updateOrderNode(
     return orderFail("FORBIDDEN", "只有节点责任人、跟单员或协作成员可以更新", 403);
   }
 
+  // 所有可能失败的校验都放在开启保存点之前：写完再 return 会漏掉 RELEASE，遗留事务
+  if (!["complete", "reopen", "assign", "unmount", "skip", "restore"].includes(input.action)) {
+    return orderFail("VALIDATION_ERROR", "未知操作", 400);
+  }
+  if (input.action === "complete" && node.blocked) {
+    const upstream = node.blockedBy.map((item) => `${item.name}（${item.assigneeName || "未指派"}）`).join("、");
+    return orderFail("DEPENDENCY_PENDING", `前置节点未完成：${upstream}`, 400);
+  }
+  if (input.action === "unmount" && !isProductNode(nodeCode)) {
+    return orderFail("VALIDATION_ERROR", "只有产品部挂载位可以取消挂载", 400);
+  }
+  let assignee: { id: string; name: string; orgId: string | null } | null = null;
+  if (input.action === "assign") {
+    const assigneeId = typeof input.assigneeId === "string" && input.assigneeId ? input.assigneeId : null;
+    assignee = assigneeId
+      ? one<{ id: string; name: string; orgId: string | null }>(
+          db(),
+          "SELECT id, name, org_id AS orgId FROM users WHERE id=? AND is_active=1",
+          assigneeId,
+        )
+      : null;
+    if (assigneeId && !assignee) return orderFail("VALIDATION_ERROR", "责任人不存在或已停用", 400);
+    if (assignee?.orgId && organizationKind(assignee.orgId) === "leadership") {
+      return orderFail("VALIDATION_ERROR", "领导组为只读，不能作为节点责任人", 400);
+    }
+    const { receiverMode } = orderCollaborationSettings();
+    if (canReassignDept) {
+      // 本部门管理者只能在本部门内改派：目标必须是自己部门的启用成员，不能改到订单所属部门或第三方部门
+      if (!assignee || !assignee.orgId || assignee.orgId !== user.orgId) {
+        return orderFail("VALIDATION_ERROR", "本部门管理者只能改派给本部门成员", 400);
+      }
+      if (receiverMode && !isActiveReceiver(assignee.orgId, assignee.id)) {
+        return orderFail("VALIDATION_ERROR", "本部门管理者只能改派给本部门接收人名单内的成员", 400);
+      }
+    } else if (
+      assignee &&
+      assignee.orgId &&
+      assignee.orgId !== order.orgId &&
+      user.role !== "admin" &&
+      receiverMode &&
+      !isActiveReceiver(assignee.orgId, assignee.id)
+    ) {
+      return orderFail("VALIDATION_ERROR", "跨组织只能改派给协作接收人名单内的成员", 400);
+    }
+  }
+
   const database = db();
   const definition = orderNodeDefinition(nodeCode);
   database.exec("SAVEPOINT order_node_update");
   try {
     if (input.action === "complete") {
-      if (node.blocked) {
-        const upstream = node.blockedBy.map((item) => `${item.name}（${item.assigneeName || "未指派"}）`).join("、");
-        database.exec("ROLLBACK TO order_node_update; RELEASE order_node_update");
-        return orderFail("DEPENDENCY_PENDING", `前置节点未完成：${upstream}`, 400);
-      }
       run(
         database,
         "UPDATE order_nodes SET status='done', completed_at=?, completed_by=?, completed_by_name=?, updated_at=? WHERE id=?",
@@ -690,32 +731,8 @@ export function updateOrderNode(
       event(database, orderId, node, "restore", node.status, "pending", user, "恢复为待办");
       notifyOrderUpdated(orderId, user, node.name, "恢复待办");
     } else if (input.action === "assign") {
-      const assigneeId = typeof input.assigneeId === "string" && input.assigneeId ? input.assigneeId : null;
-      const assignee = assigneeId
-        ? one<{ id: string; name: string; orgId: string | null }>(
-            database,
-            "SELECT id, name, org_id AS orgId FROM users WHERE id=? AND is_active=1",
-            assigneeId,
-          )
-        : null;
-      if (assigneeId && !assignee) return orderFail("VALIDATION_ERROR", "责任人不存在或已停用", 400);
-      if (assignee?.orgId && organizationKind(assignee.orgId) === "leadership") {
-        return orderFail("VALIDATION_ERROR", "领导组为只读，不能作为节点责任人", 400);
-      }
+      // 跨组织节点指派即产生该订单的协作授权
       if (assignee && assignee.orgId && assignee.orgId !== order.orgId) {
-        const { receiverMode } = orderCollaborationSettings();
-        if (canReassignDept) {
-          if (assignee.orgId !== user.orgId || (receiverMode && !isActiveReceiver(assignee.orgId, assignee.id))) {
-            return orderFail(
-              "VALIDATION_ERROR",
-              receiverMode ? "本部门管理者只能改派给本部门接收人名单内的成员" : "本部门管理者只能改派给本部门成员",
-              400,
-            );
-          }
-        } else if (user.role !== "admin" && receiverMode && !isActiveReceiver(assignee.orgId, assignee.id)) {
-          return orderFail("VALIDATION_ERROR", "跨组织只能改派给协作接收人名单内的成员", 400);
-        }
-        // 跨组织节点指派即产生该订单的协作授权
         grantOrderToUser(database, orderId, assignee.id, user.id, "node");
       }
       run(
@@ -733,7 +750,6 @@ export function updateOrderNode(
       }
       revokeEmptyNodeGrants(database, orderId);
     } else if (input.action === "unmount") {
-      if (!isProductNode(nodeCode)) return orderFail("VALIDATION_ERROR", "只有产品部挂载位可以取消挂载", 400);
       run(
         database,
         "UPDATE order_nodes SET is_mounted=0, assignee_id=NULL, assignee_name='', status='pending', completed_at=NULL, completed_by=NULL, completed_by_name='', updated_at=? WHERE id=?",
@@ -742,8 +758,6 @@ export function updateOrderNode(
       );
       event(database, orderId, node, "mount", node.status, "pending", user, "取消挂载");
       revokeEmptyNodeGrants(database, orderId);
-    } else {
-      return orderFail("VALIDATION_ERROR", "未知操作", 400);
     }
     const progressPercent = recomputeProgress(database, orderId);
     database.exec("RELEASE order_node_update");

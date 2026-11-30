@@ -1010,7 +1010,7 @@ function OrderDetail({
             {canAssign ? (
               <Select
                 size="small"
-                allowClear
+                allowClear={order.access.canAssign}
                 showSearch={{ optionFilterProp: "label" }}
                 placeholder="未指派"
                 style={{ width: 180 }}

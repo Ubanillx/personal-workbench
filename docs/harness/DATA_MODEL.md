@@ -75,24 +75,26 @@
 迁移 `030_order_collaboration_settings.sql` 新增单例表 `order_collaboration_settings`（协作审核 / 接收人模式两个开关，
 默认都开启），并把「同一订单 + 同一组织只能有一条待审批」改成「同一订单 + 同一申请人」，
 让同组织的多个后来者都能各自申请并入。
+迁移 `031_order_business_key_nullif.sql` 重建订单业务键唯一索引，把工厂合同号的空字符串视为缺失：
+`(org_id, 客户合同号, COALESCE(NULLIF(工厂合同号, ''), 工厂, ''))`，与解析端的 `工厂合同号 || 工厂` 对齐。
 提醒（工厂交期 / 客户 ETD / 验货 / 船期 / 节点截止）是按需查询订单与节点算出来的，不写 `notifications`；
 键由订单 + 类型 + 日期（+ 节点）组成，日期变化会变成新提醒。
 
 ### 销售跟单（6，迁移 025）
 
-| 表                             | 关键字段                                                                                                                     | 说明                                                                                                   |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `sales_orders`                 | `org_id`, `customer_contract_no`, `factory_contract_no`, `factory_contract_due`, `customer_contract_etd`, `progress_percent` | 订单头：10 个订单信息字段原样落库；业务唯一键 `(org_id, 客户合同号, COALESCE(工厂合同号, 工厂, ''))`   |
-| `order_nodes`                  | `order_id`, `node_code`, `status`, `assignee_id`, `due_date`, `completed_at`, `completed_by`, `remark`                       | 27 个销售节点 + 2 个产品部挂载位；四元结构 = 节点 + 状态 + 完成时间 + 责任人                           |
-| `order_node_rules`             | `org_id`, `node_code`, `anchor`, `lead_days`, `dependency_codes`                                                             | 按组织的节点时效与串行依赖；首次导入时用代码目录种子化                                                 |
-| `order_node_events`            | `order_id`, `node_id`, `action`, `from_status`, `to_status`, `actor_id`, `created_at`                                        | 完成 / 重开 / 不适用 / 恢复 / 改派 / 挂载 / 导入的审计流水                                             |
-| `order_import_batches`         | `file_sha256`, `total_rows`, `success_rows`, `failed_rows`, `failure_json`                                                   | 每次导入的批次结果与失败行明细                                                                         |
-| `order_team_members`           | `(supervisor_id, member_id)`                                                                                                 | 跟单组上下级关系；有配置时管理者只看到自己与下属名下订单                                               |
-| `order_reminder_reads`         | `(user_id, reminder_key)`, `read_at`                                                                                         | 跟单到期提醒的已读状态；提醒本身按需计算、不落通知表                                                   |
-| `collaboration_receivers`      | `(org_id, user_id)`, `active`, `created_by`                                                                                  | 产品部门维护的协作接收人名单；接收人模式开启时只有名单内成员能被跨部门指派                             |
-| `order_access_grants`          | `order_id`, `user_id`, `source(node/collaboration)`, `revoked_at`                                                            | 跨组织订单访问授权；节点指派自动建 node 授权，无节点回收；审批并入为 collaboration 授权                |
-| `order_collaboration_requests` | `order_id`, `requester_id`, `requester_org_id`, `status`, `decided_by`                                                       | 同合同（不限组织）被别人先导入时的并入申请；订单第一个导入人（`sales_orders.created_by`）或 admin 审批 |
-| `order_collaboration_settings` | `id=1`, `require_review`, `receiver_mode`, `updated_by`                                                                      | 全局协作开关（admin）；关闭审核时自动批准 pending，关闭接收人模式时放开跨部门指派                      |
+| 表                             | 关键字段                                                                                                                     | 说明                                                                                                             |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `sales_orders`                 | `org_id`, `customer_contract_no`, `factory_contract_no`, `factory_contract_due`, `customer_contract_etd`, `progress_percent` | 订单头：10 个订单信息字段原样落库；业务唯一键 `(org_id, 客户合同号, COALESCE(NULLIF(工厂合同号, ''), 工厂, ''))` |
+| `order_nodes`                  | `order_id`, `node_code`, `status`, `assignee_id`, `due_date`, `completed_at`, `completed_by`, `remark`                       | 27 个销售节点 + 2 个产品部挂载位；四元结构 = 节点 + 状态 + 完成时间 + 责任人                                     |
+| `order_node_rules`             | `org_id`, `node_code`, `anchor`, `lead_days`, `dependency_codes`                                                             | 按组织的节点时效与串行依赖；首次导入时用代码目录种子化                                                           |
+| `order_node_events`            | `order_id`, `node_id`, `action`, `from_status`, `to_status`, `actor_id`, `created_at`                                        | 完成 / 重开 / 不适用 / 恢复 / 改派 / 挂载 / 导入的审计流水                                                       |
+| `order_import_batches`         | `file_sha256`, `total_rows`, `success_rows`, `failed_rows`, `failure_json`                                                   | 每次导入的批次结果与失败行明细                                                                                   |
+| `order_team_members`           | `(supervisor_id, member_id)`                                                                                                 | 跟单组上下级关系；有配置时管理者只看到自己与下属名下订单                                                         |
+| `order_reminder_reads`         | `(user_id, reminder_key)`, `read_at`                                                                                         | 跟单到期提醒的已读状态；提醒本身按需计算、不落通知表                                                             |
+| `collaboration_receivers`      | `(org_id, user_id)`, `active`, `created_by`                                                                                  | 产品部门维护的协作接收人名单；接收人模式开启时只有名单内成员能被跨部门指派                                       |
+| `order_access_grants`          | `order_id`, `user_id`, `source(node/collaboration)`, `revoked_at`                                                            | 跨组织订单访问授权；节点指派自动建 node 授权，无节点回收；审批并入为 collaboration 授权                          |
+| `order_collaboration_requests` | `order_id`, `requester_id`, `requester_org_id`, `status`, `decided_by`                                                       | 同合同（不限组织）被别人先导入时的并入申请；订单第一个导入人（`sales_orders.created_by`）或 admin 审批           |
+| `order_collaboration_settings` | `id=1`, `require_review`, `receiver_mode`, `updated_by`                                                                      | 全局协作开关（admin）；关闭审核时自动批准 pending，关闭接收人模式时放开跨部门指派                                |
 
 订单头有 `org_id`；节点、事件经 `order_id` 归属组织；`order_team_members` 经 `users` 归属。
 `order_nodes.status`：`pending` / `in_progress` / `done` / `skipped`（不适用）；

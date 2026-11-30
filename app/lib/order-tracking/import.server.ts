@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { db, hash, now, one, rows, run, type User } from "../db.server";
+import { isLeadershipUser } from "./access.server";
 import { ORDER_NODE_CATALOG, PRODUCT_NODE_CATALOG, type OrderNodeDefinition } from "./catalog";
 import { createCollaborationRequest } from "./collaboration-requests.server";
 import { parseOrderTrackingWorkbook, type OrderParseResult, type ParsedOrderNode, type ParsedOrderRow } from "./parse.server";
@@ -63,6 +64,11 @@ export type ImportResult = {
 export type ImportOutcome = { ok: true; data: ImportPreview | ImportResult } | { ok: false; code: string; message: string; status: number };
 
 export function resolveImportOrg(user: User, orgIdInput: string): { orgId: string } | { error: ImportOutcome & { ok: false } } {
+  if (isLeadershipUser(user)) {
+    return {
+      error: { ok: false, code: "FORBIDDEN", message: "领导组为全局只读，不能导入订单", status: 403 },
+    };
+  }
   const orgId = user.role === "admin" ? orgIdInput.trim() : (user.orgId ?? "");
   if (!orgId) {
     return {
@@ -234,7 +240,7 @@ function findOtherUsersOrder(row: ParsedOrderRow, userId: string): { id: string;
        FROM sales_orders o
        JOIN organizations org ON org.id = o.org_id
        LEFT JOIN users u ON u.id = o.created_by
-      WHERE o.customer_contract_no=? AND COALESCE(o.factory_contract_no, o.factory, '')=? AND o.created_by<>?
+      WHERE o.customer_contract_no=? AND COALESCE(NULLIF(o.factory_contract_no, ''), o.factory, '')=? AND o.created_by<>?
       LIMIT 1`,
     row.order.customerContractNo,
     row.order.factoryContractNo || row.order.factory,
@@ -257,7 +263,7 @@ function upsertOrder(
   const existing = one<{ id: string }>(
     database,
     `SELECT id FROM sales_orders
-      WHERE org_id=? AND customer_contract_no=? AND COALESCE(factory_contract_no, factory, '')=?`,
+      WHERE org_id=? AND customer_contract_no=? AND COALESCE(NULLIF(factory_contract_no, ''), factory, '')=?`,
     orgId,
     row.order.customerContractNo,
     row.order.factoryContractNo || row.order.factory,
