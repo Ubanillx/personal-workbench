@@ -32,7 +32,7 @@ type Props = {
 
 export function OrgOverviewTab({ organizations, post, busy, error, successTick, onOpenMembers }: Props): React.ReactElement {
   const { modal } = AntdApp.useApp();
-  const [createForm] = AntdForm.useForm<{ name?: string; description?: string }>();
+  const [createForm] = AntdForm.useForm<{ name?: string; description?: string; kind?: string }>();
   const [editForm] = AntdForm.useForm<{ name?: string; description?: string }>();
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<Organization | null>(null);
@@ -219,11 +219,19 @@ export function OrgOverviewTab({ organizations, post, busy, error, successTick, 
         onFinish={(values) => {
           const name = values.name?.trim() ?? "";
           if (!name) return;
-          post({ intent: "create", name, description: values.description ?? "" });
+          post({ intent: "create", name, description: values.description ?? "", kind: values.kind ?? "department" });
         }}
       >
         <AntdForm.Item name="name" label="组织名称" rules={[{ required: true, message: "请输入组织名称" }]}>
-          <Input maxLength={40} showCount placeholder="2-40 个字符" />
+          <Input maxLength={40} showCount placeholder="如：室内产品一部 / 户外产品一部" />
+        </AntdForm.Item>
+        <AntdForm.Item name="kind" label="组织类型" initialValue="department">
+          <Select
+            options={[
+              { value: "department", label: "普通部门" },
+              { value: "leadership", label: "领导组（订单全局只读）" },
+            ]}
+          />
         </AntdForm.Item>
         <AntdForm.Item name="description" label="组织说明">
           <Input.TextArea rows={3} maxLength={200} showCount placeholder="可选，简述职责" />

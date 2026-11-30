@@ -37,6 +37,7 @@ import {
   ImportOutlined,
   InboxOutlined,
   PlusOutlined,
+  ProfileOutlined,
   ReloadOutlined,
   RiseOutlined,
   RollbackOutlined,
@@ -53,8 +54,11 @@ import { FormDrawer } from "../components/crud-drawer";
 import { SelectionAlert, TableToolbar } from "../components/crud-toolbar";
 import { PageHeader } from "../components/page-header";
 import { dataTable } from "../components/table-layout";
+import { actionableOrderNodes } from "../lib/order-tracking/store.server";
 import { WecomImportDrawer } from "../components/wecom-import-drawer";
 import { OrderImportDrawer } from "../components/order-import-drawer";
+import { OrderNodeInbox } from "../components/order-node-inbox";
+import { OrderTrackingImportDrawer } from "../components/order-tracking-import-drawer";
 import { TaskDimensionManager, PersonalTaskControls } from "../components/task-dimensions";
 import {
   buildDimensionBoard,
@@ -323,6 +327,8 @@ export async function loader({ request }: { request: Request }) {
     tasks: page,
     dimensions: listTaskDimensions(user),
     orderRules: listOrderRules(user),
+    /** 跟单节点待办：与 /orders 共用 order_nodes，完成即同步汇总进度 */
+    orderNodes: actionableOrderNodes(user),
     board: checklist ? buildDimensionBoard(user, boardTasks as TaskRow[], personal, filters.dimension ?? "all", today) : [],
     personal,
     dimension: filters.dimension ?? "all",
@@ -443,6 +449,7 @@ export default function TasksRoute(): React.ReactElement {
   // 企微导入抽屉：它产出的就是任务，所以入口挂在**本页页头**，不再单开一个导航页面
   const [importOpen, setImportOpen] = useState(false);
   const [orderImportOpen, setOrderImportOpen] = useState(false);
+  const [orderTrackingOpen, setOrderTrackingOpen] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
   // 维度看板拖拽：draggingTaskId 标记正在拖的任务，dropTargetId 给目标卡片加高亮
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
@@ -935,8 +942,11 @@ export default function TasksRoute(): React.ReactElement {
         help="普通成员仅能查看本组织内自己发布或当前负责的任务；组织管理者保留本组织非私密任务视图，私密任务仅发布人、负责人与全局管理员可见。普通成员默认按 P0 → P1 → P2 排序，同优先级最近更新在前；排序随当前地址保留。负责人只能汇报本人任务的进度，进度到 100% 后由发布任务的组织管理者通过 / 退回验收，管理员只作应急兜底。时间范围按最近更新时间筛选，统计与当前列表一致。企微导入的目标组织默认跟随下面的组织筛选器。"
         extra={
           <>
+            <Button icon={<ProfileOutlined />} onClick={() => setOrderTrackingOpen(true)}>
+              导入跟单表
+            </Button>
             <Button icon={<FileExcelOutlined />} onClick={openOrderImport}>
-              导入订单
+              导入订单节点
             </Button>
             <Button icon={<ImportOutlined />} onClick={openImport}>
               从企微导入
@@ -956,6 +966,8 @@ export default function TasksRoute(): React.ReactElement {
 
       {error ? <Alert type="error" showIcon title={error} /> : null}
       {list.get("task") && !selectedTask ? <Alert type="warning" showIcon title="该任务不存在，或你没有查看权限" /> : null}
+
+      <OrderNodeInbox nodes={data.orderNodes} />
 
       <Flex vertical gap="middle">
         <TableToolbar>
@@ -1533,6 +1545,14 @@ export default function TasksRoute(): React.ReactElement {
         isAdmin={isAdmin}
         organizations={isAdmin ? activeOrganizations.map((org) => ({ id: org.id, name: org.name })) : []}
         rules={data.orderRules}
+        onImported={() => void revalidator.revalidate()}
+      />
+
+      <OrderTrackingImportDrawer
+        open={orderTrackingOpen}
+        onClose={() => setOrderTrackingOpen(false)}
+        isAdmin={isAdmin}
+        organizations={isAdmin ? activeOrganizations.map((org) => ({ id: org.id, name: org.name })) : []}
         onImported={() => void revalidator.revalidate()}
       />
     </Flex>

@@ -236,4 +236,8 @@ export interface Notification {
   title: string;
   message: string;
   createdAt: string;
+  /** 跟单到期提醒（按需计算、不落库）才有：点击进入对应订单 */
+  orderId?: string | null;
+  dueDate?: string | null;
+  overdueDays?: number;
 }

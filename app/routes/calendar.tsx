@@ -7,6 +7,7 @@ import dayjs, { type Dayjs } from "dayjs";
 import { db } from "../lib/db.server";
 import { readPayload } from "../lib/form.server";
 import { listOrganizations, taskAssigneeCandidates } from "../lib/organization.server";
+import { orderCalendarEvents } from "../lib/order-tracking/store.server";
 import { createTask, updateTask } from "../lib/task-service.server";
 import { canManageTasks, visible } from "../lib/tasks.server";
 import { listTodos } from "../lib/todos.server";
@@ -35,13 +36,22 @@ const PRIORITY_TONE: Record<string, EventTone> = {
 const FALLBACK_TONE: EventTone = PRIORITY_TONE.P2 ?? { background: "#eaedf3", color: "#4e5969" };
 const PRIORITY_RANK: Record<string, number> = { P0: 0, P1: 1, P2: 2 };
 const TODO_TONE: EventTone = { background: "#e6fffb", color: "#08979c" };
+// 跟单节点按类型分色：交付里程碑各用一种颜色，规则节点截止日用紫色
+const ORDER_TONES: Record<string, EventTone> = {
+  factory_due: { background: "#fff2e8", color: "#d4380d" },
+  customer_etd: { background: "#e6f4ff", color: "#0958d9" },
+  inspection_date: { background: "#f6ffed", color: "#389e0d" },
+  planned_sailing: { background: "#fff0f6", color: "#c41d7f" },
+  node_due: { background: "#f9f0ff", color: "#722ed1" },
+};
+const ORDER_FALLBACK_TONE: EventTone = ORDER_TONES.node_due ?? { background: "#f9f0ff", color: "#722ed1" };
 const EVENT_LIMIT = 3;
 
 type CalendarTask = { id: string; title: string; dueDate: string | null; priority: string; status: string; ownerName?: string };
 type CalendarTodo = { id: string; content: string; todoDate: string | null; isCompleted: boolean };
 type CalendarEvent = {
   date: string;
-  kind: "task" | "todo";
+  kind: "task" | "todo" | "order";
   id: string;
   title: string;
   hint: string;
@@ -49,6 +59,8 @@ type CalendarEvent = {
   tone: EventTone;
   /** 仅任务有；用于同日排序与直接编辑 */
   priority?: string;
+  /** 仅跟单事件有：交付里程碑 / 节点截止，用于分色与图例 */
+  category?: string;
 };
 type CreateValues = { title: string; priority: string; dueDate: Dayjs; orgId?: string; ownerId?: string };
 type EditValues = { title: string; priority: string; dueDate: Dayjs };
@@ -95,6 +107,19 @@ export async function loader({ request }: { request: Request }) {
       hint: todo.isCompleted ? "待办 · 已完成" : "待办",
       done: todo.isCompleted,
       tone: TODO_TONE,
+    });
+  }
+  // 订单交付节点与节点截止日：只读事件，点击进入订单详情
+  for (const event of orderCalendarEvents(user, from, to)) {
+    events.push({
+      date: event.date,
+      kind: "order",
+      id: event.orderId,
+      title: event.title,
+      hint: event.hint,
+      done: event.done,
+      tone: ORDER_TONES[event.category] ?? ORDER_FALLBACK_TONE,
+      category: event.category,
     });
   }
   // 同日排序：任务在前、按 P0 → P1 → P2，再按标题；待办排在当天任务之后
@@ -186,6 +211,10 @@ export default function CalendarRoute(): React.ReactElement {
     if (data.canCreate) setCreateDate(date);
   };
   const openEvent = (event: CalendarEvent): void => {
+    if (event.kind === "order") {
+      void navigate(`/orders?order=${event.id}`);
+      return;
+    }
     if (event.kind === "todo") {
       void navigate("/todos");
       return;
@@ -266,7 +295,7 @@ export default function CalendarRoute(): React.ReactElement {
   }, [editingTask, editForm]);
 
   const renderEvent = (event: CalendarEvent): React.ReactElement => (
-    <Tooltip key={`${event.kind}-${event.id}`} title={`${event.title} · ${event.hint}`} mouseEnterDelay={0.4}>
+    <Tooltip key={`${event.kind}-${event.id}-${event.title}`} title={`${event.title} · ${event.hint}`} mouseEnterDelay={0.4}>
       <button
         type="button"
         className={event.done ? "calendar-event is-done" : "calendar-event"}
@@ -287,8 +316,8 @@ export default function CalendarRoute(): React.ReactElement {
       <PageHeader
         title="日历"
         eyebrow="CALENDAR"
-        description="按截止日期查看任务与待办，点击日期空白处可直接新建任务。"
-        help="任务按截止日期落在日历上，颜色按优先级区分（P0 红 / P1 橙 / P2 灰蓝），同一天内优先级高的排在前面；待办按计划日期显示为青色条目。管理角色点击任务可直接修改标题、优先级和截止日期，普通成员点击仍进入任务详情。权限沿用任务与待办的可见范围：普通成员只看到自己发布或负责的任务，待办只有本人可见。"
+        description="按日期查看任务、待办与跟单节点，点击日期空白处可直接新建任务。"
+        help="任务按截止日期落在日历上，颜色按优先级区分（P0 红 / P1 橙 / P2 灰蓝），同一天内优先级高的排在前面；待办为青色条目。跟单节点按类型分色：工厂交期为红橙、客户 ETD 为蓝、验货为绿、计划船期为玫红、节点截止为紫，点击直接进入订单详情。管理角色点击任务可直接修改标题、优先级和截止日期，普通成员点击仍进入任务详情。权限沿用任务与待办的可见范围。"
         extra={
           <Button color="primary" variant="solid" icon={<PlusOutlined />} onClick={() => openCreate(data.today)} disabled={!data.canCreate}>
             新建任务
@@ -314,6 +343,11 @@ export default function CalendarRoute(): React.ReactElement {
               { key: "P1", color: PRIORITY_TONE.P1?.color ?? "#ad4e00" },
               { key: "P2", color: PRIORITY_TONE.P2?.color ?? "#4e5969" },
               { key: "待办", color: TODO_TONE.color },
+              { key: "工厂交期", color: ORDER_TONES.factory_due?.color ?? "#d4380d" },
+              { key: "客户 ETD", color: ORDER_TONES.customer_etd?.color ?? "#0958d9" },
+              { key: "验货", color: ORDER_TONES.inspection_date?.color ?? "#389e0d" },
+              { key: "船期", color: ORDER_TONES.planned_sailing?.color ?? "#c41d7f" },
+              { key: "节点截止", color: ORDER_TONES.node_due?.color ?? "#722ed1" },
             ].map((item) => (
               <span key={item.key} className="calendar-legend">
                 <i className="calendar-dot" style={{ background: item.color }} aria-hidden="true" />

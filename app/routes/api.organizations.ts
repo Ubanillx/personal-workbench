@@ -15,6 +15,6 @@ export async function action({ request }: { request: Request }): Promise<Respons
   const auth = requireAdmin(request, appConfig().sessionCookieName);
   if (!auth.ok) return auth.response;
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-  const result = createOrganization(auth.user, { name: body.name, description: body.description });
+  const result = createOrganization(auth.user, { name: body.name, description: body.description, kind: body.kind });
   return result.ok ? ok(result.data, 201) : result.response;
 }

@@ -1,4 +1,5 @@
 import { type RouteConfig, index, route } from "@react-router/dev/routes";
+import { orderTrackingRoutes } from "./routes.orders";
 import { orgRoutes } from "./routes.orgs";
 import { peopleRoutes } from "./routes.people";
 import { reportRoutes } from "./routes.reports";
@@ -43,6 +44,7 @@ export default [
   // 各域端点
   ...orgRoutes,
   ...taskRoutes,
+  ...orderTrackingRoutes,
   ...peopleRoutes,
   ...reportRoutes,
 ] satisfies RouteConfig;
