@@ -16,14 +16,14 @@
 - 时间戳统一为 ISO-8601 UTC 字符串（`new Date().toISOString()`），主键统一 `randomUUID()`（TEXT）。
 - 数据库路径由 `DATABASE_PATH` 决定，默认 `data/workbench.sqlite`。
 
-## 表清单（19 张活表 + 14 个迁移）
+## 表清单（29 张活表 + 29 个迁移）
 
 ### 身份、组织与认证（5）
 
 | 表                           | 关键字段                                                                                                           | 说明                                                                   |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
 | `users`                      | `username` UNIQUE, `email` UNIQUE, `password_hash`, `role(admin/manager/member)`, `org_id`, `must_change_password` | 角色与归属受 CHECK 约束；管理员 `org_id` 为 NULL，其他人**必须**有组织 |
-| `organizations`              | `name` UNIQUE, `status(active/archived)`, `created_by`, `archived_at`                                              | 多组织主体；解散 = `archived`（数据保留，管理员可恢复）                |
+| `organizations`              | `name` UNIQUE, `status(active/archived)`, `kind(department/leadership)`, `created_by`, `archived_at`               | 多组织主体；`kind=leadership` 的成员对订单全局只读；解散 = `archived`  |
 | `organization_join_requests` | `kind(join/leave/invite)`, `user_id`, `org_id`, `status(pending/approved/rejected/cancelled)`, `decided_by`        | 入组/退组/被拉入的完整台账；部分唯一索引保证「同时只有一个 pending」   |
 | `access_sessions`            | `session_hash` UNIQUE, `expires_at`, `revoked_at`                                                                  | 浏览器会话（cookie 值的 sha256），有效期 30 天                         |
 | `api_tokens`                 | `token_hash` UNIQUE                                                                                                | ⚠️ 仅由 JSON 迁移代码写入，无路由读取（`DEBT-05`）                     |
@@ -64,11 +64,48 @@
 `(created_by, order_key, COALESCE(order_factory, ''))`：同一合同号下不同工厂各自生成唛头/验货任务。
 历史订单任务该列为 `NULL`；重新导入时若工厂匹配，会补写该列并更新标题，而不是重复建任务。
 
+迁移 `025_sales_order_tracking.sql` 只新增 6 张空表（订单头、节点、规则、事件、导入批次、跟单组），
+不改动 `tasks` 等现有表；与旧「订单节点导入」的 `order_key` / `order_step_rules` 并行存在、互不影响。
+
+迁移 `026_order_reminder_reads.sql` 新增 1 张表，只记录「谁点掉了哪个跟单提醒」。
+迁移 `027_order_node_skip_events.sql` 重建 `order_node_events`，把审计动作扩到 `skip` / `restore`（节点不适用与恢复）。
+
+迁移 `028_order_collaboration.sql` 给 `organizations` 增加 `kind`，并新增协作接收人、跨组织授权、协作申请 3 张表；
+迁移 `029_order_collaboration_notifications.sql` 重建 `notifications`，增加 `order_id` 与 4 个跨组织协作事件类型。
+迁移 `030_order_collaboration_settings.sql` 新增单例表 `order_collaboration_settings`（协作审核 / 接收人模式两个开关，
+默认都开启），并把「同一订单 + 同一组织只能有一条待审批」改成「同一订单 + 同一申请人」，
+让同组织的多个后来者都能各自申请并入。
+迁移 `031_order_business_key_nullif.sql` 重建订单业务键唯一索引，把工厂合同号的空字符串视为缺失：
+`(org_id, 客户合同号, COALESCE(NULLIF(工厂合同号, ''), 工厂, ''))`，与解析端的 `工厂合同号 || 工厂` 对齐。
+提醒（工厂交期 / 客户 ETD / 验货 / 船期 / 节点截止）是按需查询订单与节点算出来的，不写 `notifications`；
+键由订单 + 类型 + 日期（+ 节点）组成，日期变化会变成新提醒。
+
+### 销售跟单（6，迁移 025）
+
+| 表                             | 关键字段                                                                                                                     | 说明                                                                                                             |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `sales_orders`                 | `org_id`, `customer_contract_no`, `factory_contract_no`, `factory_contract_due`, `customer_contract_etd`, `progress_percent` | 订单头：10 个订单信息字段原样落库；业务唯一键 `(org_id, 客户合同号, COALESCE(NULLIF(工厂合同号, ''), 工厂, ''))` |
+| `order_nodes`                  | `order_id`, `node_code`, `status`, `assignee_id`, `due_date`, `completed_at`, `completed_by`, `remark`                       | 27 个销售节点 + 2 个产品部挂载位；四元结构 = 节点 + 状态 + 完成时间 + 责任人                                     |
+| `order_node_rules`             | `org_id`, `node_code`, `anchor`, `lead_days`, `dependency_codes`                                                             | 按组织的节点时效与串行依赖；首次导入时用代码目录种子化                                                           |
+| `order_node_events`            | `order_id`, `node_id`, `action`, `from_status`, `to_status`, `actor_id`, `created_at`                                        | 完成 / 重开 / 不适用 / 恢复 / 改派 / 挂载 / 导入的审计流水                                                       |
+| `order_import_batches`         | `file_sha256`, `total_rows`, `success_rows`, `failed_rows`, `failure_json`                                                   | 每次导入的批次结果与失败行明细                                                                                   |
+| `order_team_members`           | `(supervisor_id, member_id)`                                                                                                 | 跟单组上下级关系；有配置时管理者只看到自己与下属名下订单                                                         |
+| `order_reminder_reads`         | `(user_id, reminder_key)`, `read_at`                                                                                         | 跟单到期提醒的已读状态；提醒本身按需计算、不落通知表                                                             |
+| `collaboration_receivers`      | `(org_id, user_id)`, `active`, `created_by`                                                                                  | 产品部门维护的协作接收人名单；接收人模式开启时只有名单内成员能被跨部门指派                                       |
+| `order_access_grants`          | `order_id`, `user_id`, `source(node/collaboration)`, `revoked_at`                                                            | 跨组织订单访问授权；节点指派自动建 node 授权，无节点回收；审批并入为 collaboration 授权                          |
+| `order_collaboration_requests` | `order_id`, `requester_id`, `requester_org_id`, `status`, `decided_by`                                                       | 同合同（不限组织）被别人先导入时的并入申请；订单第一个导入人（`sales_orders.created_by`）或 admin 审批           |
+| `order_collaboration_settings` | `id=1`, `require_review`, `receiver_mode`, `updated_by`                                                                      | 全局协作开关（admin）；关闭审核时自动批准 pending，关闭接收人模式时放开跨部门指派                                |
+
+订单头有 `org_id`；节点、事件经 `order_id` 归属组织；`order_team_members` 经 `users` 归属。
+`order_nodes.status`：`pending` / `in_progress` / `done` / `skipped`（不适用）；
+`progress_percent` = 已完成 / 非不适用销售节点，全部不适用时记 100%（产品部挂载位不计入）。
+已完成与不适用都视为满足下游前置。详见 [`ORDER_TRACKING.md`](ORDER_TRACKING.md)。
+
 ### 协作（1）
 
-| 表              | 关键字段                                                                               | 说明                                                                |
-| --------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `notifications` | `recipient_id`, `actor_id`, `task_id`, `report_id`, `event_type`, `is_read`, `read_at` | 站内通知，15 种事件类型（含 4 种组织事件），前端经 SSE 实时推送未读 |
+| 表              | 关键字段                                                                                           | 说明                                                                                 |
+| --------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `notifications` | `recipient_id`, `actor_id`, `task_id`, `report_id`, `order_id`, `event_type`, `is_read`, `read_at` | 站内通知，19 种事件类型（含 4 种组织事件 + 4 种跨组织协作），前端经 SSE 实时推送未读 |
 
 ### 个人（3）
 
@@ -125,10 +162,10 @@
 
 ### 组织隔离落在哪张表
 
-| 方式                        | 表                                                                                                                                                 |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 直接有 `org_id`（NOT NULL） | `tasks`、`todos`、`notes`、`important_files`、`weekly_reports`                                                                                     |
-| 经父级关联（无 `org_id`）   | `task_progress_logs`/`task_comments`/`task_events` → `tasks`；`report_files` → `weekly_reports`；`notifications` → `recipient_id` → `users.org_id` |
+| 方式                        | 表                                                                                                                                                                                                                                                      |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 直接有 `org_id`（NOT NULL） | `tasks`、`todos`、`notes`、`important_files`、`weekly_reports`、`sales_orders`、`collaboration_receivers`                                                                                                                                               |
+| 经父级关联（无 `org_id`）   | `task_progress_logs`/`task_comments`/`task_events` → `tasks`；`report_files` → `weekly_reports`；`notifications` → `recipient_id` / `order_id`；`order_nodes`/`order_node_events`/`order_access_grants`/`order_collaboration_requests` → `sales_orders` |
 
 **归属与可见性不是一回事**（D-54 / D-55）：`org_id` 决定「这条数据属于哪个组织」，
 而**谁能看见**还要看另一层判据——`tasks.is_private`（私密任务三个可见方）、
@@ -138,22 +175,22 @@
 
 ## 状态机与枚举
 
-| 字段                                | 取值                                                                                                                                         | 约束位置                                                                                                                                                                                                                                           |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tasks.status`                      | `todo` → `in_progress` → `pending_review` → `completed`                                                                                      | CHECK 约束；**不能通过 `PATCH` 直接改**，必须走 `progress`/`submit-review`/`approve`/`return` 接口。组织管理者发布给成员的任务在 100% 时进入 `pending_review`，由发布人验收；自己发布并自己执行时可直接完成（D-58，见 `ACCOUNTS_AND_ORGS.md` §26） |
-| `tasks.priority`                    | `P0` / `P1` / `P2`                                                                                                                           | CHECK                                                                                                                                                                                                                                              |
-| `tasks.progress`                    | 0–100 整数                                                                                                                                   | CHECK                                                                                                                                                                                                                                              |
-| `tasks.source`                      | `manual` / `wecom` / `api` / `assistant`                                                                                                     | CHECK                                                                                                                                                                                                                                              |
-| `tasks.is_private`                  | 0/1；为 1 时只有**发布人（`created_by`）、负责人（`owner_id`）、全局管理员**可见                                                             | 应用层校验；写操作与读操作共用同一个 `canView`（D-54，见 `ACCOUNTS_AND_ORGS.md` §23.1）                                                                                                                                                            |
-| `tasks.archived_at`                 | 非空表示已归档（归档任务不可 `PATCH`，需先 `restore`）                                                                                       | 应用层                                                                                                                                                                                                                                             |
-| `task_events.event_type`            | `task_created` / `task_reassigned` / `task_submitted` / `task_approved` / `task_returned` / `task_archived` / `task_restored` / `task_moved` | CHECK（`task_moved` 由迁移 013 放开，D-47）                                                                                                                                                                                                        |
-| `notifications.event_type`          | 共 15 种：11 种任务/周报事件 + `org_invited` / `org_join_approved` / `org_join_rejected` / `org_removed`                                     | CHECK（008、009 两次重建后生效）                                                                                                                                                                                                                   |
-| `weekly_reports.status`             | `submitted` / `approved` / `returned`                                                                                                        | CHECK                                                                                                                                                                                                                                              |
-| `weekly_reports.doc_type`           | `weekly_report` / `summary` / `other`                                                                                                        | CHECK                                                                                                                                                                                                                                              |
-| `users.role`                        | `admin` / `manager` / `member`                                                                                                               | CHECK；另有两条：`CHECK (role<>'manager' OR org_id IS NOT NULL)`（管理者必须有组织）与 `CHECK (role<>'admin' OR org_id IS NULL)`（管理员不得隶属组织）。**普通成员允许没有组织**（注册后、被解散/移出/退出后都是这个状态）                         |
-| `organizations.status`              | `active` / `archived`（解散 = archived，成员退回未加入，数据保留）                                                                           | CHECK                                                                                                                                                                                                                                              |
-| `organization_join_requests.kind`   | `join`（申请加入）/ `leave`（申请退出或被移出）/ `invite`（管理者直接拉人）                                                                  | CHECK                                                                                                                                                                                                                                              |
-| `organization_join_requests.status` | `pending` / `approved` / `rejected` / `cancelled`                                                                                            | CHECK + 部分唯一索引：同一用户同时只能有一个 `pending`                                                                                                                                                                                             |
+| 字段                                | 取值                                                                                                                                                                        | 约束位置                                                                                                                                                                                                                                           |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tasks.status`                      | `todo` → `in_progress` → `pending_review` → `completed`                                                                                                                     | CHECK 约束；**不能通过 `PATCH` 直接改**，必须走 `progress`/`submit-review`/`approve`/`return` 接口。组织管理者发布给成员的任务在 100% 时进入 `pending_review`，由发布人验收；自己发布并自己执行时可直接完成（D-58，见 `ACCOUNTS_AND_ORGS.md` §26） |
+| `tasks.priority`                    | `P0` / `P1` / `P2`                                                                                                                                                          | CHECK                                                                                                                                                                                                                                              |
+| `tasks.progress`                    | 0–100 整数                                                                                                                                                                  | CHECK                                                                                                                                                                                                                                              |
+| `tasks.source`                      | `manual` / `wecom` / `api` / `assistant`                                                                                                                                    | CHECK                                                                                                                                                                                                                                              |
+| `tasks.is_private`                  | 0/1；为 1 时只有**发布人（`created_by`）、负责人（`owner_id`）、全局管理员**可见                                                                                            | 应用层校验；写操作与读操作共用同一个 `canView`（D-54，见 `ACCOUNTS_AND_ORGS.md` §23.1）                                                                                                                                                            |
+| `tasks.archived_at`                 | 非空表示已归档（归档任务不可 `PATCH`，需先 `restore`）                                                                                                                      | 应用层                                                                                                                                                                                                                                             |
+| `task_events.event_type`            | `task_created` / `task_reassigned` / `task_submitted` / `task_approved` / `task_returned` / `task_archived` / `task_restored` / `task_moved`                                | CHECK（`task_moved` 由迁移 013 放开，D-47）                                                                                                                                                                                                        |
+| `notifications.event_type`          | 共 19 种：11 种任务/周报事件 + 4 种组织事件 + `order_collaboration_request` / `order_collaboration_result` / `order_collaboration_assigned` / `order_collaboration_updated` | CHECK（008、009、029 重建后生效）                                                                                                                                                                                                                  |
+| `weekly_reports.status`             | `submitted` / `approved` / `returned`                                                                                                                                       | CHECK                                                                                                                                                                                                                                              |
+| `weekly_reports.doc_type`           | `weekly_report` / `summary` / `other`                                                                                                                                       | CHECK                                                                                                                                                                                                                                              |
+| `users.role`                        | `admin` / `manager` / `member`                                                                                                                                              | CHECK；另有两条：`CHECK (role<>'manager' OR org_id IS NOT NULL)`（管理者必须有组织）与 `CHECK (role<>'admin' OR org_id IS NULL)`（管理员不得隶属组织）。**普通成员允许没有组织**（注册后、被解散/移出/退出后都是这个状态）                         |
+| `organizations.status`              | `active` / `archived`（解散 = archived，成员退回未加入，数据保留）                                                                                                          | CHECK                                                                                                                                                                                                                                              |
+| `organization_join_requests.kind`   | `join`（申请加入）/ `leave`（申请退出或被移出）/ `invite`（管理者直接拉人）                                                                                                 | CHECK                                                                                                                                                                                                                                              |
+| `organization_join_requests.status` | `pending` / `approved` / `rejected` / `cancelled`                                                                                                                           | CHECK + 部分唯一索引：同一用户同时只能有一个 `pending`                                                                                                                                                                                             |
 
 ## 外键与删除策略
 
@@ -174,7 +211,11 @@
 
 **硬规则**：迁移一旦被应用就**不允许修改文件内容**；只能新增迁移（见 `DEBT-09`：当前没有内容校验和）。
 
-已有迁移：`001_initial_schema`、`002_indexes`、`003_sessions`、`004_collaboration_workflow`、`005_file_metadata`、`006_task_events`、`007_weekly_reports`、`008_report_notifications`、`009_accounts_and_organizations`（账号密码 + 多组织）、`010_drop_access_tokens`（令牌表退役）、`011_webdav_settings`（WebDAV 配置落库）、`012_webdav_url_from_env`（WebDAV 地址改由 `WEBDAV_URL` 提供，删掉 `webdav_settings.url`）、`013_task_moved_event`（重建 `task_events` 放开 `task_moved`，D-47）、`014_report_upload_settings`（周报正文改存 NAS 的全局单行配置，D-46）、`015_report_upload_shared_connection`（周报上传改为共用管理员那份连接，这张表只剩 `root`，D-52）、`016_report_upload_settings_per_org`（上传目录改为按组织，主键 `org_id`，D-53）。
+已有迁移：`001_initial_schema`、`002_indexes`、`003_sessions`、`004_collaboration_workflow`、`005_file_metadata`、`006_task_events`、`007_weekly_reports`、`008_report_notifications`、`009_accounts_and_organizations`（账号密码 + 多组织）、`010_drop_access_tokens`（令牌表退役）、`011_webdav_settings`（WebDAV 配置落库）、`012_webdav_url_from_env`（WebDAV 地址改由 `WEBDAV_URL` 提供，删掉 `webdav_settings.url`）、`013_task_moved_event`（重建 `task_events` 放开 `task_moved`，D-47）、`014_report_upload_settings`（周报正文改存 NAS 的全局单行配置，D-46）、`015_report_upload_shared_connection`（周报上传改为共用管理员那份连接，这张表只剩 `root`，D-52）、`016_report_upload_settings_per_org`（上传目录改为按组织，主键 `org_id`，D-53）、
+`017_personal_records`～`024_order_factory`（个人记录、文件可见性、个人维度、评论编辑、订单节点导入的 4 次扩展）、
+`025_sales_order_tracking`（销售跟单 6 张新表，见 §销售跟单）、`026_order_reminder_reads`（跟单提醒已读）、
+`027_order_node_skip_events`（事件动作加入 skip / restore）、`028_order_collaboration`（组织 kind + 3 张协作表）、
+`029_order_collaboration_notifications`（通知增加 order_id 与协作事件）。
 
 > `009` 里有一个必须记住的坑：初始组织只在「已存在主人账号」的库上创建（`WHERE u.role='owner' ... LIMIT 1`）。
 > 早期写法用子查询取 owner id，在**全新空库**上会得到 NULL 而违反 `created_by NOT NULL`，导致每一次全新初始化都失败。

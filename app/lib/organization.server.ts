@@ -130,21 +130,26 @@ function countMembers(orgId: string): number {
   return row?.n ?? 0;
 }
 
-export function createOrganization(user: User, input: { name: unknown; description: unknown }): OrgSuccess<Organization> | OrgFailure {
+export function createOrganization(
+  user: User,
+  input: { name: unknown; description: unknown; kind?: unknown },
+): OrgSuccess<Organization> | OrgFailure {
   const orgNameValue = name(input.name);
   if (orgNameValue.length < 2 || orgNameValue.length > 40) return badRequest("组织名称需为 2-40 个字符");
   if (one(db(), "SELECT id FROM organizations WHERE name=?", orgNameValue)) return badRequest("组织名称已存在", "ORG_EXISTS");
+  const kind = input.kind === "leadership" ? "leadership" : "department";
   const id = randomUUID();
   const stamp = now();
   run(
     db(),
-    "INSERT INTO organizations(id,name,description,status,created_by,created_at,updated_at,archived_at) VALUES(?,?,?,'active',?,?,?,NULL)",
+    "INSERT INTO organizations(id,name,description,status,created_by,created_at,updated_at,archived_at,kind) VALUES(?,?,?,'active',?,?,?,NULL,?)",
     id,
     orgNameValue,
     name(input.description),
     user.id,
     stamp,
     stamp,
+    kind,
   );
   const created = findOrganization(id);
   return created ? { ok: true, data: created } : { ok: false, response: fail("INTERNAL", "创建组织失败", 500) };

@@ -8,6 +8,7 @@ import { useCrudFeedback, useListParams } from "../components/crud-hooks";
 import { PageHeader } from "../components/page-header";
 import { AccountsTab } from "../components/settings/accounts-tab";
 import { canOpenSettingsTab, DEFAULT_SETTINGS_TAB, FILTER_ALL, isSettingsTab, type SettingsTabKey } from "../components/settings/constants";
+import { OrderCollaborationTab } from "../components/settings/order-collaboration-tab";
 import { OrgMembersTab } from "../components/settings/org-members-tab";
 import { OrgOverviewTab } from "../components/settings/org-overview-tab";
 import type { MemberRow } from "../components/settings/types";
@@ -42,6 +43,7 @@ import {
   type OrgSuccess,
 } from "../lib/organization.server";
 import { emptyPage, pagingOf, sortOf, type Paged } from "../lib/paging";
+import { orderCollaborationSettingsView, updateOrderCollaborationSettings } from "../lib/order-tracking/settings.server";
 import { sortableKeys } from "../lib/paging.server";
 import { requireManagerOrRedirect } from "../lib/ui.server";
 import { assertOrgManage } from "../lib/session.server";
@@ -167,6 +169,8 @@ export async function loader({ request }: { request: Request }) {
     reportOrgOptions: isAdmin
       ? organizations.filter((org) => org.status === "active").map((org) => ({ value: org.id, label: org.name }))
       : [],
+    // 跟单协作全局开关（只渲染在 admin 专属 Tab；对管理者不可见）
+    orderCollaboration: orderCollaborationSettingsView(),
   };
 }
 
@@ -186,7 +190,10 @@ export async function action({ request }: { request: Request }): Promise<ActionR
     case "create":
       // 统一门禁只到 manager，建组织必须再确认是管理员
       if (!isAdmin) return { error: "只有管理员可以创建组织" };
-      return toActionResult(createOrganization(user, { name: payload.name, description: text("description") }), "组织已创建");
+      return toActionResult(
+        createOrganization(user, { name: payload.name, description: text("description"), kind: payload.kind }),
+        "组织已创建",
+      );
     case "restore":
       if (!isAdmin) return { error: "只有管理员可以恢复组织" };
       return toActionResult(restoreOrganization(user, orgId), "组织已恢复：成员需要重新申请或由管理者拉入");
@@ -303,6 +310,15 @@ export async function action({ request }: { request: Request }): Promise<ActionR
         return { error: webDavErrorMessage(error) };
       }
     }
+    // 跟单协作全局开关（admin 专属）：关闭审核时 action 内部会把 pending 申请一并自动批准
+    case "save-order-collaboration": {
+      if (!isAdmin) return { error: "只有管理员可以调整跟单协作设置" };
+      const saved = updateOrderCollaborationSettings(user, {
+        requireReview: payload.requireReview === true || payload.requireReview === "true",
+        receiverMode: payload.receiverMode === true || payload.receiverMode === "true",
+      });
+      return saved.ok ? { ok: true, notice: "跟单协作设置已保存" } : { error: saved.message };
+    }
     default:
       return { error: "未知操作" };
   }
@@ -407,6 +423,11 @@ export default function SettingsRoute(): React.ReactElement {
             onOpenMembers={() => openMembers()}
           />
         ),
+      },
+      {
+        key: "collaboration",
+        label: "跟单协作",
+        children: <OrderCollaborationTab settings={data.orderCollaboration} post={post} busy={busy} />,
       },
     );
   }

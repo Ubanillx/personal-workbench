@@ -704,6 +704,33 @@ export const CASES: ContractCase[] = [
     path: "/api/order-import",
     upload: { fields: {}, filename: "bad.xlsx", content: "not-an-excel" },
   },
+  // 销售跟单（025）：列表 / 导入 / 导出三个端点。夹具库没有订单，列表与导出都是空集边界。
+  { name: "orders.list.anon", role: "anon", method: "GET", path: "/api/orders" },
+  { name: "orders.list.memberA", role: "memberA", method: "GET", path: "/api/orders" },
+  { name: "orders.list.managerA", role: "managerA", method: "GET", path: "/api/orders" },
+  { name: "orders.import.anon", role: "anon", method: "POST", path: "/api/orders/import" },
+  {
+    name: "orders.import.memberA.invalid-file",
+    role: "memberA",
+    method: "POST",
+    path: "/api/orders/import",
+    upload: { fields: {}, filename: "bad.xls", content: "not-an-excel" },
+  },
+  { name: "orders.export.anon", role: "anon", method: "GET", path: "/api/orders/export" },
+  { name: "orders.export.memberA.empty", role: "memberA", method: "GET", path: "/api/orders/export" },
+  { name: "orders.template.anon", role: "anon", method: "GET", path: "/api/orders/template" },
+  { name: "orders.receivers.anon", role: "anon", method: "GET", path: "/api/orders/receivers" },
+  { name: "orders.receivers.memberA", role: "memberA", method: "GET", path: "/api/orders/receivers" },
+  { name: "orders.receivers.managerA", role: "managerA", method: "GET", path: "/api/orders/receivers" },
+  { name: "orders.collaboration-requests.anon", role: "anon", method: "GET", path: "/api/orders/collaboration-requests" },
+  { name: "orders.collaboration-requests.memberA", role: "memberA", method: "GET", path: "/api/orders/collaboration-requests" },
+  {
+    name: "orders.collaboration-requests.decide.missing",
+    role: "memberA",
+    method: "POST",
+    path: "/api/orders/collaboration-requests",
+    body: {},
+  },
 
   // ---------- 任务：进度与验收（含跨组织 404、同组织越权 403） ----------
   {

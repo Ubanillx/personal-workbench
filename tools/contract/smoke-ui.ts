@@ -91,6 +91,8 @@ const PAGE_MARKERS: Record<string, string[]> = {
   // 「最近更新」列与「更新时间范围」筛选器一一对应（D-47）：筛选字段必须在列表里看得见。
   // 企微导入（粘贴解析 → 批量导入）已并入本页页头的抽屉，因此这里盯着它的入口按钮
   "/calendar": ["周日", "点击日期空白处", "上个月"],
+  // 夹具库没有订单：页面骨架必须完整渲染，并给出「去导入」的空态
+  "/orders": ["跟单推进", "汇总表", "导入跟单表", "还没有订单"],
   "/tasks": [
     "逾期任务",
     "待验收任务",
@@ -115,7 +117,7 @@ const PAGE_MARKERS: Record<string, string[]> = {
   "/files": ["报价单模板", "添加文件", "搜索文件名称或路径", "所属组织"],
 };
 
-const DEFAULT_PAGES = "/tasks,/calendar,/todos,/notes,/reports,/settings,/files";
+const DEFAULT_PAGES = "/tasks,/orders,/calendar,/todos,/notes,/reports,/settings,/files";
 
 async function main(): Promise<void> {
   const baseUrlArg = argValue("--base-url", "");

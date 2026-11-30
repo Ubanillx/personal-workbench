@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { useNavigate } from "react-router";
-import { App as AntdApp, Badge, Button, Drawer, Empty, Flex, Typography } from "antd";
+import { App as AntdApp, Badge, Button, Drawer, Empty, Flex, Tag, Typography } from "antd";
 import { BellOutlined, CheckOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import type { Notification } from "../../shared/types/domain";
@@ -58,6 +58,12 @@ export function NotificationBell({ initial }: { initial: Notification[] }): Reac
   const openItem = (item: Notification): void => {
     setOpen(false);
     setItems((prev) => prev.filter((entry) => entry.id !== item.id));
+    // 跟单到期提醒不落 notifications 表，按 reminder_key 记到 order_reminder_reads
+    if (item.orderId) {
+      markRead({ orderReminderKeys: [item.id] });
+      navigate(`/orders?order=${item.orderId}`);
+      return;
+    }
     markRead({ ids: [item.id] });
     if (item.reportId) navigate("/reports");
     else if (item.taskId) navigate(`/tasks?task=${item.taskId}`);
@@ -162,7 +168,17 @@ export function NotificationBell({ initial }: { initial: Notification[] }): Reac
   return (
     <>
       <Badge count={items.length} size="small" offset={[-2, 2]}>
-        <Button color="default" variant="text" icon={<BellOutlined />} aria-label="通知" onClick={() => setOpen(true)} />
+        <Button
+          color="default"
+          variant="text"
+          icon={<BellOutlined />}
+          aria-label="通知"
+          onClick={() => {
+            setOpen(true);
+            // 跟单提醒按需计算，打开时重同步一次，拿到最新的到期/逾期条目
+            void syncRef.current?.sync();
+          }}
+        />
       </Badge>
       <Drawer
         open={open}
@@ -185,9 +201,13 @@ export function NotificationBell({ initial }: { initial: Notification[] }): Reac
               <button key={item.id} type="button" className="notification-item" onClick={() => openItem(item)}>
                 <span className="notification-item-head">
                   <Typography.Text strong>{item.title}</Typography.Text>
-                  <Typography.Text type="secondary" className="notification-message">
-                    {formatTime(item.createdAt)}
-                  </Typography.Text>
+                  {item.orderId ? (
+                    <Tag color={item.overdueDays ? "red" : "gold"}>{item.overdueDays ? `逾期 ${item.overdueDays} 天` : "即将到期"}</Tag>
+                  ) : (
+                    <Typography.Text type="secondary" className="notification-message">
+                      {formatTime(item.createdAt)}
+                    </Typography.Text>
+                  )}
                 </span>
                 <Typography.Text type="secondary" className="notification-message">
                   {item.message}

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { Notification } from "../../shared/types/domain";
 import { now, one, rows, run, toUser, USER_SELECT, type Db, type User } from "./db.server";
+import { orderVisibilityClause } from "./order-tracking/access.server";
 import { taskVisibilityClauses } from "./task-visibility.server";
 
 /**
@@ -23,6 +24,7 @@ export type NotificationInput = {
   actorId?: string | null;
   taskId?: string | null;
   reportId?: string | null;
+  orderId?: string | null;
   eventType: string;
   title: string;
   message: string;
@@ -37,9 +39,13 @@ const VISIBILITY_EVENT = "notification-visibility";
 /** 历史通知不删除；每次读取都按任务的当前归属、负责人及隐私状态过滤。 */
 export function notificationScope(user: User): { where: string; params: string[] } {
   const scope = taskVisibilityClauses(user);
+  const order = orderVisibilityClause(user, "o");
   return {
-    where: `n.recipient_id=? AND (n.task_id IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.id=n.task_id${scope.clauses.length ? ` AND ${scope.clauses.join(" AND ")}` : ""}))`,
-    params: [user.id, ...scope.params],
+    // 任务通知按任务当前可见性；订单通知按订单当前授权过滤（撤销协作后历史通知立即不可见）
+    where: `n.recipient_id=?
+      AND (n.task_id IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.id=n.task_id${scope.clauses.length ? ` AND ${scope.clauses.join(" AND ")}` : ""}))
+      AND (n.order_id IS NULL OR EXISTS (SELECT 1 FROM sales_orders o WHERE o.id=n.order_id AND ${order.clause}))`,
+    params: [user.id, ...scope.params, ...(order.params as string[])],
   };
 }
 
@@ -47,7 +53,7 @@ export function listNotifications(database: Db, user: User, unreadOnly: boolean,
   const { where, params } = notificationScope(user);
   return rows<NotificationPayload>(
     database,
-    `SELECT n.id,n.recipient_id AS recipientId,n.actor_id AS actorId,n.task_id AS taskId,n.report_id AS reportId,n.event_type AS eventType,n.title,n.message,n.is_read AS isRead,n.created_at AS createdAt,n.read_at AS readAt FROM notifications n WHERE ${where}${unreadOnly ? " AND n.is_read=0" : ""} ORDER BY n.created_at DESC${limit === undefined ? "" : " LIMIT ?"}`,
+    `SELECT n.id,n.recipient_id AS recipientId,n.actor_id AS actorId,n.task_id AS taskId,n.report_id AS reportId,n.order_id AS orderId,n.event_type AS eventType,n.title,n.message,n.is_read AS isRead,n.created_at AS createdAt,n.read_at AS readAt FROM notifications n WHERE ${where}${unreadOnly ? " AND n.is_read=0" : ""} ORDER BY n.created_at DESC${limit === undefined ? "" : " LIMIT ?"}`,
     ...params,
     ...(limit === undefined ? [] : [limit]),
   );
@@ -106,6 +112,7 @@ export function createNotification(database: Db, input: NotificationInput): Noti
     actorId: input.actorId ?? null,
     taskId: input.taskId ?? null,
     reportId: input.reportId ?? null,
+    orderId: input.orderId ?? null,
     eventType: input.eventType,
     title: input.title,
     message: input.message,
@@ -113,12 +120,13 @@ export function createNotification(database: Db, input: NotificationInput): Noti
   };
   run(
     database,
-    "INSERT INTO notifications(id,recipient_id,actor_id,task_id,report_id,event_type,title,message,is_read,created_at,read_at) VALUES(?,?,?,?,?,?,?,?,0,?,NULL)",
+    "INSERT INTO notifications(id,recipient_id,actor_id,task_id,report_id,order_id,event_type,title,message,is_read,created_at,read_at) VALUES(?,?,?,?,?,?,?,?,?,0,?,NULL)",
     payload.id,
     payload.recipientId,
     payload.actorId,
     payload.taskId,
     payload.reportId,
+    payload.orderId ?? null,
     payload.eventType,
     payload.title,
     payload.message,

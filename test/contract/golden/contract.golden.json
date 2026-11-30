@@ -1,9 +1,9 @@
 {
   "meta": {
-    "generatedAt": "2026-11-18T08:52:56.733Z",
+    "generatedAt": "2026-11-30T07:09:07.355Z",
     "entry": "npm run serve",
     "node": "22.22.2",
-    "caseCount": 415
+    "caseCount": 429
   },
   "responses": [
     {
@@ -7834,6 +7834,430 @@
       }
     },
     {
+      "name": "orders.list.anon",
+      "role": "anon",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "orders.list.memberA",
+      "role": "memberA",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "orders": [],
+          "facets": {
+            "customers": [],
+            "factories": [],
+            "salespeople": [],
+            "trackers": [],
+            "orgs": []
+          }
+        }
+      }
+    },
+    {
+      "name": "orders.list.managerA",
+      "role": "managerA",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "orders": [],
+          "facets": {
+            "customers": [],
+            "factories": [],
+            "salespeople": [],
+            "trackers": [],
+            "orgs": []
+          }
+        }
+      }
+    },
+    {
+      "name": "orders.import.anon",
+      "role": "anon",
+      "request": {
+        "method": "POST",
+        "path": "/api/orders/import"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "orders.import.memberA.invalid-file",
+      "role": "memberA",
+      "request": {
+        "method": "POST",
+        "path": "/api/orders/import",
+        "upload": "bad.xls"
+      },
+      "status": 400,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION_ERROR",
+          "message": "没有找到包含「客户合同号」等字段的表头行（应位于文件前 12 行）"
+        }
+      }
+    },
+    {
+      "name": "orders.export.anon",
+      "role": "anon",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders/export"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "orders.export.memberA.empty",
+      "role": "memberA",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders/export"
+      },
+      "status": 400,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION_ERROR",
+          "message": "当前筛选下没有可导出的订单"
+        }
+      }
+    },
+    {
+      "name": "orders.template.anon",
+      "role": "anon",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders/template"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "orders.receivers.anon",
+      "role": "anon",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders/receivers"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "orders.receivers.memberA",
+      "role": "memberA",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders/receivers"
+      },
+      "status": 403,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "FORBIDDEN",
+          "message": "只有部门管理者可以维护接收人名单"
+        }
+      }
+    },
+    {
+      "name": "orders.receivers.managerA",
+      "role": "managerA",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders/receivers"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "orgId": "org-alpha",
+          "members": [
+            {
+              "userId": "user-must-change",
+              "name": "待改密用户",
+              "active": false
+            },
+            {
+              "userId": "user-member-a2",
+              "name": "阿尔法成员乙",
+              "active": false
+            },
+            {
+              "userId": "user-member-a",
+              "name": "阿尔法成员甲",
+              "active": false
+            },
+            {
+              "userId": "user-manager-a",
+              "name": "阿尔法管理者",
+              "active": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "orders.collaboration-requests.anon",
+      "role": "anon",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders/collaboration-requests"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "orders.collaboration-requests.memberA",
+      "role": "memberA",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders/collaboration-requests"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": []
+      }
+    },
+    {
+      "name": "orders.collaboration-requests.decide.missing",
+      "role": "memberA",
+      "request": {
+        "method": "POST",
+        "path": "/api/orders/collaboration-requests",
+        "body": {}
+      },
+      "status": 400,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION_ERROR",
+          "message": "缺少申请编号"
+        }
+      }
+    },
+    {
       "name": "tasks.progress.memberA",
       "role": "memberA",
       "request": {
@@ -9942,6 +10366,7 @@
             "actorId": "user-manager-a",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_submitted",
             "title": "任务待验收",
             "message": "阿尔法管理者 更新了任务“契约-管理员派给管理者的任务”",
@@ -9955,6 +10380,7 @@
             "actorId": "user-member-a",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_submitted",
             "title": "任务待验收",
             "message": "阿尔法成员甲 更新了任务“契约-改名”",
@@ -9968,6 +10394,7 @@
             "actorId": "user-member-a",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_progress",
             "title": "任务进度更新",
             "message": "阿尔法成员甲 更新了任务“契约-改名”",
@@ -10007,6 +10434,7 @@
             "actorId": "user-manager-a",
             "taskId": "t-review",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_approved",
             "title": "任务验收通过",
             "message": "任务“待验收任务”已通过验收",
@@ -10020,6 +10448,7 @@
             "actorId": "user-admin",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_approved",
             "title": "任务验收通过",
             "message": "任务“契约-改名”已通过验收",
@@ -10033,6 +10462,7 @@
             "actorId": "user-admin",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_assigned",
             "title": "收到新任务",
             "message": "你收到来自 管理员 的任务“契约-管理员建阿尔法任务”",
@@ -10046,6 +10476,7 @@
             "actorId": null,
             "taskId": "t-overdue",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_overdue",
             "title": "任务已逾期",
             "message": "任务“逾期任务”已超过截止日期",
@@ -10059,6 +10490,7 @@
             "actorId": null,
             "taskId": "t-review",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_overdue",
             "title": "任务已逾期",
             "message": "任务“待验收任务”已超过截止日期",
@@ -10072,6 +10504,7 @@
             "actorId": null,
             "taskId": "t-doing",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_overdue",
             "title": "任务已逾期",
             "message": "任务“进行中任务”已超过截止日期",
@@ -10085,6 +10518,7 @@
             "actorId": "user-manager-a",
             "taskId": "t-todo",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_assigned",
             "title": "收到新任务",
             "message": "有一项新任务指派给你",
@@ -10124,6 +10558,7 @@
             "actorId": "user-manager-a",
             "taskId": "t-review",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_approved",
             "title": "任务验收通过",
             "message": "任务“待验收任务”已通过验收",
@@ -10137,6 +10572,7 @@
             "actorId": "user-admin",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_approved",
             "title": "任务验收通过",
             "message": "任务“契约-改名”已通过验收",
@@ -10150,6 +10586,7 @@
             "actorId": "user-admin",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_assigned",
             "title": "收到新任务",
             "message": "你收到来自 管理员 的任务“契约-管理员建阿尔法任务”",
@@ -10163,6 +10600,7 @@
             "actorId": null,
             "taskId": "t-overdue",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_overdue",
             "title": "任务已逾期",
             "message": "任务“逾期任务”已超过截止日期",
@@ -10176,6 +10614,7 @@
             "actorId": null,
             "taskId": "t-review",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_overdue",
             "title": "任务已逾期",
             "message": "任务“待验收任务”已超过截止日期",
@@ -10189,6 +10628,7 @@
             "actorId": null,
             "taskId": "t-doing",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_overdue",
             "title": "任务已逾期",
             "message": "任务“进行中任务”已超过截止日期",
@@ -10202,6 +10642,7 @@
             "actorId": "user-manager-a",
             "taskId": "t-todo",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_assigned",
             "title": "收到新任务",
             "message": "有一项新任务指派给你",
@@ -10241,6 +10682,7 @@
             "actorId": "user-manager-b",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_assigned",
             "title": "收到新任务",
             "message": "你收到来自 贝塔管理者 的任务“契约-贝塔管理者建任务”",
@@ -10254,6 +10696,7 @@
             "actorId": "user-admin",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_assigned",
             "title": "收到新任务",
             "message": "你收到来自 管理员 的任务“契约-管理员建贝塔任务”",
@@ -10267,6 +10710,7 @@
             "actorId": "user-manager-b",
             "taskId": "t-of-b",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_assigned",
             "title": "收到新任务",
             "message": "有一项新任务指派给你",
@@ -10306,6 +10750,7 @@
             "actorId": "user-manager-b",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_assigned",
             "title": "收到新任务",
             "message": "你收到来自 贝塔管理者 的任务“契约-贝塔管理者建任务”",
@@ -10319,6 +10764,7 @@
             "actorId": "user-admin",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_assigned",
             "title": "收到新任务",
             "message": "你收到来自 管理员 的任务“契约-管理员建贝塔任务”",
@@ -10332,6 +10778,7 @@
             "actorId": "user-manager-b",
             "taskId": "t-of-b",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_assigned",
             "title": "收到新任务",
             "message": "有一项新任务指派给你",
@@ -10592,6 +11039,7 @@
             "actorId": "user-manager-a",
             "taskId": "t-overdue",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_overdue",
             "title": "任务逾期提醒",
             "message": "阿尔法管理者提醒你尽快跟进任务“逾期任务”",
@@ -10605,6 +11053,7 @@
             "actorId": "user-manager-a",
             "taskId": "t-overdue",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_overdue",
             "title": "任务逾期提醒",
             "message": "阿尔法管理者提醒你尽快跟进任务“逾期任务”",
@@ -10618,6 +11067,7 @@
             "actorId": "user-manager-a",
             "taskId": "t-review",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_approved",
             "title": "任务验收通过",
             "message": "任务“待验收任务”已通过验收",
@@ -10631,6 +11081,7 @@
             "actorId": "user-admin",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_approved",
             "title": "任务验收通过",
             "message": "任务“契约-改名”已通过验收",
@@ -10644,6 +11095,7 @@
             "actorId": "user-admin",
             "taskId": "<uuid>",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_assigned",
             "title": "收到新任务",
             "message": "你收到来自 管理员 的任务“契约-管理员建阿尔法任务”",
@@ -10657,6 +11109,7 @@
             "actorId": null,
             "taskId": "t-overdue",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_overdue",
             "title": "任务已逾期",
             "message": "任务“逾期任务”已超过截止日期",
@@ -10670,6 +11123,7 @@
             "actorId": null,
             "taskId": "t-review",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_overdue",
             "title": "任务已逾期",
             "message": "任务“待验收任务”已超过截止日期",
@@ -10683,6 +11137,7 @@
             "actorId": null,
             "taskId": "t-doing",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_overdue",
             "title": "任务已逾期",
             "message": "任务“进行中任务”已超过截止日期",
@@ -10696,6 +11151,7 @@
             "actorId": "user-manager-a",
             "taskId": "t-todo",
             "reportId": null,
+            "orderId": null,
             "eventType": "task_assigned",
             "title": "收到新任务",
             "message": "有一项新任务指派给你",

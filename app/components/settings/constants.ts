@@ -8,12 +8,12 @@ import type { JoinRequestKind, JoinRequestStatus, OrganizationStatus, UserRole }
  */
 
 /** Tab 顺序即展示顺序；`members` 是所有角色都能看到的默认 Tab */
-export const SETTINGS_TABS = ["members", "webdav", "orgs", "accounts"] as const;
+export const SETTINGS_TABS = ["members", "webdav", "orgs", "accounts", "collaboration"] as const;
 export type SettingsTabKey = (typeof SETTINGS_TABS)[number];
 export const DEFAULT_SETTINGS_TAB: SettingsTabKey = "members";
 
-/** 只有管理员能打开的 Tab（组织总览 / 账号总览）；`members` 与 `webdav` 管理者也能用 */
-export const ADMIN_ONLY_TABS: readonly SettingsTabKey[] = ["orgs", "accounts"];
+/** 只有管理员能打开的 Tab（组织总览 / 账号总览 / 跟单协作）；`members` 与 `webdav` 管理者也能用 */
+export const ADMIN_ONLY_TABS: readonly SettingsTabKey[] = ["orgs", "accounts", "collaboration"];
 
 export function isSettingsTab(value: string): value is SettingsTabKey {
   return (SETTINGS_TABS as readonly string[]).includes(value);
