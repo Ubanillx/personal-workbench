@@ -1,7 +1,7 @@
 import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Card, Empty, Flex, Input, Modal, Radio, Select, Space, Table, Tag, Typography, type TableProps } from "antd";
-import { KeyOutlined, UserAddOutlined } from "@ant-design/icons";
+import { KeyOutlined, UploadOutlined, UserAddOutlined } from "@ant-design/icons";
 import { useFetcher } from "react-router";
 import type { Organization } from "../../../shared/types/domain";
 import { TableToolbar } from "../crud-toolbar";
@@ -10,6 +10,7 @@ import { dataTable } from "../table-layout";
 import type { Paged } from "../../lib/paging";
 import { RowActions, type RowAction } from "../crud-actions";
 import { ACCOUNT_ROLE_FILTER_OPTIONS, FILTER_ALL, FILTER_NONE, ROLE_COLOR, ROLE_LABEL, STATE_FILTER_OPTIONS } from "./constants";
+import { MemberImportDrawer } from "./member-import-drawer";
 import type { Me, MemberRow } from "./types";
 
 /**
@@ -30,6 +31,8 @@ type Props = {
   busy: boolean;
   /** 跳到「组织与成员」Tab */
   onOpenMembers: () => void;
+  /** 批量导入完成后刷新账号列表 */
+  onImported: () => void;
 };
 
 type ResetResult = { username: string; password: string | null };
@@ -44,6 +47,7 @@ export function AccountsTab({
   onScopeChange,
   busy,
   onOpenMembers,
+  onImported,
 }: Props): React.ReactElement {
   /**
    * 筛选条件放在 URL 上（与其它列表页同一套）：关键词 / 角色 / 状态都在**服务端**过滤，
@@ -70,6 +74,7 @@ export function AccountsTab({
   const [resetError, setResetError] = useState("");
   // 提交时的 fetcher.data 基线：避免把上一次的结果当成本次的成功
   const resetBaseline = useRef<unknown>(undefined);
+  const [importOpen, setImportOpen] = useState(false);
 
   const openReset = (account: MemberRow): void => {
     setResetTarget(account);
@@ -198,9 +203,14 @@ export function AccountsTab({
       variant="outlined"
       title="账号总览"
       extra={
-        <Typography.Text type="secondary">
-          共 {accountTotal} 个账号 · 无组织 {unassignedCount} 个
-        </Typography.Text>
+        <Space>
+          <Typography.Text type="secondary">
+            共 {accountTotal} 个账号 · 无组织 {unassignedCount} 个
+          </Typography.Text>
+          <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>
+            批量导入成员
+          </Button>
+        </Space>
       }
     >
       <Flex vertical gap="middle">
@@ -297,6 +307,8 @@ export function AccountsTab({
             </Flex>
           )}
         </Modal>
+
+        <MemberImportDrawer open={importOpen} onClose={() => setImportOpen(false)} organizations={organizations} onImported={onImported} />
       </Flex>
     </Card>
   );

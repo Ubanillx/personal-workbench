@@ -1653,6 +1653,60 @@ export const CASES: ContractCase[] = [
   // 时间线要记下这两次换组织（event_type = task_moved，迁移 013 放开的取值）
   { name: "activity.task-moved", role: "admin", method: "GET", path: "/api/tasks/{{taskDone}}/activity" },
 
+  // ---------- 成员批量导入（D-59） ----------
+  { name: "members.import.anon", role: "anon", method: "POST", path: "/api/members/import" },
+  {
+    name: "members.import.managerA",
+    role: "managerA",
+    method: "POST",
+    path: "/api/members/import",
+    upload: { fields: {}, filename: "members.csv", content: "姓名,邮箱,部门,角色\n批量导入甲,batch-a@alpha.test,阿尔法组,成员" },
+  },
+  {
+    name: "members.import.invalid-file",
+    role: "admin",
+    method: "POST",
+    path: "/api/members/import",
+    upload: { fields: {}, filename: "members.csv", content: "not-a-table" },
+  },
+  {
+    name: "members.import.preview",
+    role: "admin",
+    method: "POST",
+    path: "/api/members/import",
+    upload: {
+      fields: {},
+      filename: "members.csv",
+      content:
+        "姓名,邮箱,部门,角色\n批量导入甲,batch-a@alpha.test,阿尔法组,成员\n批量导入乙,batch-b@alpha.test,阿尔法组,管理者\n缺邮箱的行,,阿尔法组,成员",
+    },
+  },
+  {
+    name: "members.import.confirm",
+    role: "admin",
+    method: "POST",
+    path: "/api/members/import",
+    upload: {
+      fields: { confirm: "1", password: "import-pw-1" },
+      filename: "members.csv",
+      content:
+        "姓名,邮箱,部门,角色\n批量导入甲,batch-a@alpha.test,阿尔法组,成员\n批量导入乙,batch-b@alpha.test,阿尔法组,管理者\n缺邮箱的行,,阿尔法组,成员",
+    },
+  },
+  // 确认后重放：已存在的行跳过，不重复建号
+  {
+    name: "members.import.confirm.again",
+    role: "admin",
+    method: "POST",
+    path: "/api/members/import",
+    upload: {
+      fields: { confirm: "1", password: "import-pw-1" },
+      filename: "members.csv",
+      content: "姓名,邮箱,部门,角色\n批量导入甲,batch-a@alpha.test,阿尔法组,成员",
+    },
+  },
+  { name: "members.template.anon", role: "anon", method: "GET", path: "/api/members/template" },
+
   // ---------- 收尾：解散 / 恢复组织（不变式 5） ----------
   { name: "org.archive.managerA.cross-org", role: "managerA", method: "POST", path: "/api/organizations/{{orgBeta}}/archive" },
   { name: "org.archive.memberA", role: "memberA", method: "POST", path: "/api/organizations/{{orgAlpha}}/archive" },
