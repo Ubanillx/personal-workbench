@@ -421,6 +421,7 @@ export default function SettingsRoute(): React.ReactElement {
             onScopeChange={(scope) => patchParams({ scope })}
             busy={busy}
             onOpenMembers={() => openMembers()}
+            onImported={() => void revalidator.revalidate()}
           />
         ),
       },

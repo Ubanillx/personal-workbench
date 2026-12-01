@@ -15,6 +15,8 @@ export const orgRoutes = [
   route("api/organizations/:id/invite", "routes/api.organizations.$id.invite.ts"),
 
   route("api/members", "routes/api.members.ts"),
+  route("api/members/import", "routes/api.members.import.ts"),
+  route("api/members/template", "routes/api.members.template.ts"),
   route("api/members/:id", "routes/api.members.$id.ts"),
   route("api/members/:id/password", "routes/api.members.$id.password.ts"),
 

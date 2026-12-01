@@ -177,14 +177,16 @@ React Router 会将浏览器 `Origin: https://192.168.3.251` 与它比较，不�
 | POST   | `/api/join-requests/:id/reject`  | 驳回入组申请                              |
 | POST   | `/api/leave-requests`            | 提交退出组织申请                          |
 
-### 成员（3）
+### 成员（6）
 
-| 方法   | 路径                        | 说明                                                             |
-| ------ | --------------------------- | ---------------------------------------------------------------- |
-| GET    | `/api/members`              | 成员列表（管理员看全部，管理者看本组织）                         |
-| PATCH  | `/api/members/:id`          | 启用/停用、改角色（`LAST_MANAGER` 时 400）                       |
-| POST   | `/api/members/:id/password` | 管理员重置他人密码（随机生成或手动指定；强制首登改密并撤销会话） |
-| DELETE | `/api/members/:id`          | 移出组织（退回「未加入」）                                       |
+| 方法   | 路径                        | 说明                                                                           |
+| ------ | --------------------------- | ------------------------------------------------------------------------------ |
+| GET    | `/api/members`              | 成员列表（管理员看全部，管理者看本组织）                                       |
+| PATCH  | `/api/members/:id`          | 启用/停用、改角色（`LAST_MANAGER` 时 400）                                     |
+| POST   | `/api/members/:id/password` | 管理员重置他人密码（随机生成或手动指定；强制首登改密并撤销会话）               |
+| DELETE | `/api/members/:id`          | 移出组织（退回「未加入」）                                                     |
+| POST   | `/api/members/import`       | 批量导入成员（仅管理员；multipart：xlsx/csv + 初始密码 + 部门映射；预览/确认） |
+| GET    | `/api/members/template`     | 下载成员导入模板（含现有组织名参考；仅管理员）                                 |
 
 ### 概览与任务（15）
 

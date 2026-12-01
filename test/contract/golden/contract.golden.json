@@ -1,9 +1,9 @@
 {
   "meta": {
-    "generatedAt": "2026-11-30T07:09:07.355Z",
+    "generatedAt": "2026-12-01T03:03:51.366Z",
     "entry": "npm run serve",
     "node": "22.22.2",
-    "caseCount": 429
+    "caseCount": 436
   },
   "responses": [
     {
@@ -18121,6 +18121,294 @@
       }
     },
     {
+      "name": "members.import.anon",
+      "role": "anon",
+      "request": {
+        "method": "POST",
+        "path": "/api/members/import"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "members.import.managerA",
+      "role": "managerA",
+      "request": {
+        "method": "POST",
+        "path": "/api/members/import",
+        "upload": "members.csv"
+      },
+      "status": 403,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "FORBIDDEN",
+          "message": "只有管理员可以访问此功能"
+        }
+      }
+    },
+    {
+      "name": "members.import.invalid-file",
+      "role": "admin",
+      "request": {
+        "method": "POST",
+        "path": "/api/members/import",
+        "upload": "members.csv"
+      },
+      "status": 400,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION_ERROR",
+          "message": "没有找到表头：文件需要包含「姓名」和「邮箱」两列（可参考导入模板）"
+        }
+      }
+    },
+    {
+      "name": "members.import.preview",
+      "role": "admin",
+      "request": {
+        "method": "POST",
+        "path": "/api/members/import",
+        "upload": "members.csv"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "sheetName": "Sheet1",
+          "headerRow": 1,
+          "totalRows": 3,
+          "validRows": 2,
+          "existingRows": 0,
+          "invalidRows": 1,
+          "missingColumns": [],
+          "errors": [],
+          "unmatchedDepartments": [],
+          "organizations": [
+            {
+              "id": "<uuid>",
+              "name": "契约新组织（改名）"
+            },
+            {
+              "id": "org-beta",
+              "name": "贝塔组"
+            },
+            {
+              "id": "org-alpha",
+              "name": "阿尔法组"
+            }
+          ],
+          "rows": [
+            {
+              "row": 2,
+              "name": "批量导入甲",
+              "email": "batch-a@alpha.test",
+              "username": "batch-a",
+              "department": "阿尔法组",
+              "role": "member",
+              "orgId": "org-alpha",
+              "orgName": "阿尔法组",
+              "action": "create",
+              "reasons": []
+            },
+            {
+              "row": 3,
+              "name": "批量导入乙",
+              "email": "batch-b@alpha.test",
+              "username": "batch-b",
+              "department": "阿尔法组",
+              "role": "manager",
+              "orgId": "org-alpha",
+              "orgName": "阿尔法组",
+              "action": "create",
+              "reasons": []
+            },
+            {
+              "row": 4,
+              "name": "缺邮箱的行",
+              "email": "",
+              "username": "",
+              "department": "阿尔法组",
+              "role": "member",
+              "orgId": "org-alpha",
+              "orgName": "阿尔法组",
+              "action": "error",
+              "reasons": [
+                "缺少邮箱"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "members.import.confirm",
+      "role": "admin",
+      "request": {
+        "method": "POST",
+        "path": "/api/members/import",
+        "upload": "members.csv"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "created": 2,
+          "skipped": 0,
+          "failed": 1,
+          "accounts": [
+            {
+              "row": 2,
+              "username": "batch-a",
+              "name": "批量导入甲",
+              "orgName": "阿尔法组"
+            },
+            {
+              "row": 3,
+              "username": "batch-b",
+              "name": "批量导入乙",
+              "orgName": "阿尔法组"
+            }
+          ],
+          "failures": [
+            {
+              "row": 4,
+              "reasons": [
+                "缺少邮箱"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "members.import.confirm.again",
+      "role": "admin",
+      "request": {
+        "method": "POST",
+        "path": "/api/members/import",
+        "upload": "members.csv"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "created": 0,
+          "skipped": 1,
+          "failed": 0,
+          "accounts": [],
+          "failures": []
+        }
+      }
+    },
+    {
+      "name": "members.template.anon",
+      "role": "anon",
+      "request": {
+        "method": "GET",
+        "path": "/api/members/template"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
       "name": "org.archive.managerA.cross-org",
       "role": "managerA",
       "request": {
@@ -18338,7 +18626,7 @@
             "createdAt": "<ts>",
             "updatedAt": "<ts>",
             "archivedAt": null,
-            "memberCount": 4
+            "memberCount": 6
           },
           {
             "id": "<uuid>",
@@ -18408,7 +18696,7 @@
             "createdAt": "<ts>",
             "updatedAt": "<ts>",
             "archivedAt": null,
-            "memberCount": 4
+            "memberCount": 6
           },
           {
             "id": "<uuid>",
@@ -19038,7 +19326,7 @@
             "createdAt": "<ts>",
             "updatedAt": "<ts>",
             "archivedAt": null,
-            "memberCount": 4
+            "memberCount": 6
           },
           {
             "id": "org-beta",
