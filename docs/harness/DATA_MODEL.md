@@ -16,7 +16,7 @@
 - 时间戳统一为 ISO-8601 UTC 字符串（`new Date().toISOString()`），主键统一 `randomUUID()`（TEXT）。
 - 数据库路径由 `DATABASE_PATH` 决定，默认 `data/workbench.sqlite`。
 
-## 表清单（29 张活表 + 29 个迁移）
+## 表清单（31 张活表 + 32 个迁移）
 
 ### 身份、组织与认证（5）
 
@@ -77,20 +77,26 @@
 让同组织的多个后来者都能各自申请并入。
 迁移 `031_order_business_key_nullif.sql` 重建订单业务键唯一索引，把工厂合同号的空字符串视为缺失：
 `(org_id, 客户合同号, COALESCE(NULLIF(工厂合同号, ''), 工厂, ''))`，与解析端的 `工厂合同号 || 工厂` 对齐。
-提醒（工厂交期 / 客户 ETD / 验货 / 船期 / 节点截止）是按需查询订单与节点算出来的，不写 `notifications`；
-键由订单 + 类型 + 日期（+ 节点）组成，日期变化会变成新提醒。
+迁移 `032_order_reminder_policies.sql` 新增提醒策略（按组织 + 节点）与推送去重两张表，重建 `order_node_rules`
+（锚点扩到订单导入日 / 验货日期 / 上游节点完成日，增加 `anchor_node_code` 与 `day_type`），
+并重建 `notifications` 增加 `order_due` / `order_overdue` 事件类型。
+提醒（工厂交期 / 客户 ETD / 验货 / 船期 / 节点截止）仍按需查询订单与节点算出来，不写 `notifications`；
+键由订单 + 类型 + 日期 + 当天组成，已读只压当天。开启推送的节点会另外写一条 `order_due` / `order_overdue`
+通知用于实时弹窗，铃铛列表会过滤这些落库记录，避免同一条提醒出现两次。
 
-### 销售跟单（6，迁移 025）
+### 销售跟单（13，迁移 025 / 026 / 028 / 030 / 032）
 
 | 表                             | 关键字段                                                                                                                     | 说明                                                                                                             |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `sales_orders`                 | `org_id`, `customer_contract_no`, `factory_contract_no`, `factory_contract_due`, `customer_contract_etd`, `progress_percent` | 订单头：10 个订单信息字段原样落库；业务唯一键 `(org_id, 客户合同号, COALESCE(NULLIF(工厂合同号, ''), 工厂, ''))` |
 | `order_nodes`                  | `order_id`, `node_code`, `status`, `assignee_id`, `due_date`, `completed_at`, `completed_by`, `remark`                       | 27 个销售节点 + 2 个产品部挂载位；四元结构 = 节点 + 状态 + 完成时间 + 责任人                                     |
-| `order_node_rules`             | `org_id`, `node_code`, `anchor`, `lead_days`, `dependency_codes`                                                             | 按组织的节点时效与串行依赖；首次导入时用代码目录种子化                                                           |
+| `order_node_rules`             | `org_id`, `node_code`, `anchor`, `lead_days`, `anchor_node_code`, `day_type`, `dependency_codes`                             | 按组织的节点时效与串行依赖；锚点为交期 / 订单导入日 / 验货日期 / 上游节点完成日，行内空值回退代码目录默认值      |
 | `order_node_events`            | `order_id`, `node_id`, `action`, `from_status`, `to_status`, `actor_id`, `created_at`                                        | 完成 / 重开 / 不适用 / 恢复 / 改派 / 挂载 / 导入的审计流水                                                       |
 | `order_import_batches`         | `file_sha256`, `total_rows`, `success_rows`, `failed_rows`, `failure_json`                                                   | 每次导入的批次结果与失败行明细                                                                                   |
 | `order_team_members`           | `(supervisor_id, member_id)`                                                                                                 | 跟单组上下级关系；有配置时管理者只看到自己与下属名下订单                                                         |
-| `order_reminder_reads`         | `(user_id, reminder_key)`, `read_at`                                                                                         | 跟单到期提醒的已读状态；提醒本身按需计算、不落通知表                                                             |
+| `order_reminder_reads`         | `(user_id, reminder_key)`, `read_at`                                                                                         | 跟单到期提醒的已读状态；key 带当天日期，点掉只压当天                                                             |
+| `order_reminder_policies`      | `(org_id, node_code)`, `enabled`, `offsets`(JSON 天数数组), `push`, `updated_by`                                             | 按组织 + 节点类型的提醒日与推送开关；无行时用内置默认（交期 7/3/1/0，节点 3/1/0）                                |
+| `order_reminder_deliveries`    | `(recipient_id, reminder_key, day)`, `created_at`                                                                            | 到期提醒推送去重；同一人同一条提醒同一天只发一次，重复扫描不刷屏                                                 |
 | `collaboration_receivers`      | `(org_id, user_id)`, `active`, `created_by`                                                                                  | 产品部门维护的协作接收人名单；接收人模式开启时只有名单内成员能被跨部门指派                                       |
 | `order_access_grants`          | `order_id`, `user_id`, `source(node/collaboration)`, `revoked_at`                                                            | 跨组织订单访问授权；节点指派自动建 node 授权，无节点回收；审批并入为 collaboration 授权                          |
 | `order_collaboration_requests` | `order_id`, `requester_id`, `requester_org_id`, `status`, `decided_by`                                                       | 同合同（不限组织）被别人先导入时的并入申请；订单第一个导入人（`sales_orders.created_by`）或 admin 审批           |
@@ -103,9 +109,9 @@
 
 ### 协作（1）
 
-| 表              | 关键字段                                                                                           | 说明                                                                                 |
-| --------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `notifications` | `recipient_id`, `actor_id`, `task_id`, `report_id`, `order_id`, `event_type`, `is_read`, `read_at` | 站内通知，19 种事件类型（含 4 种组织事件 + 4 种跨组织协作），前端经 SSE 实时推送未读 |
+| 表              | 关键字段                                                                                           | 说明                                                                                                    |
+| --------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `notifications` | `recipient_id`, `actor_id`, `task_id`, `report_id`, `order_id`, `event_type`, `is_read`, `read_at` | 站内通知，21 种事件类型（含 4 种组织事件 + 4 种跨组织协作 + 2 种跟单到期提醒），前端经 SSE 实时推送未读 |
 
 ### 个人（3）
 
@@ -215,7 +221,9 @@
 `017_personal_records`～`024_order_factory`（个人记录、文件可见性、个人维度、评论编辑、订单节点导入的 4 次扩展）、
 `025_sales_order_tracking`（销售跟单 6 张新表，见 §销售跟单）、`026_order_reminder_reads`（跟单提醒已读）、
 `027_order_node_skip_events`（事件动作加入 skip / restore）、`028_order_collaboration`（组织 kind + 3 张协作表）、
-`029_order_collaboration_notifications`（通知增加 order_id 与协作事件）。
+`029_order_collaboration_notifications`（通知增加 order_id 与协作事件）、`030_order_collaboration_settings`（协作全局开关）、
+`031_order_business_key_nullif`（订单业务键把空工厂合同号视为缺失）、`032_order_reminder_policies`（提醒策略 + 推送去重 +
+时效新锚点 + 通知加 order_due / order_overdue）。
 
 > `009` 里有一个必须记住的坑：初始组织只在「已存在主人账号」的库上创建（`WHERE u.role='owner' ... LIMIT 1`）。
 > 早期写法用子查询取 owner id，在**全新空库**上会得到 NULL 而违反 `created_by NOT NULL`，导致每一次全新初始化都失败。

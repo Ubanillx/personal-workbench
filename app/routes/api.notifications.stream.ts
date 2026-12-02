@@ -7,6 +7,7 @@ import {
   type NotificationPayload,
 } from "../lib/notifications.server";
 import { requireAuth } from "../lib/session.server";
+import { scanOrderReminderPushes } from "../lib/order-tracking/reminders.server";
 import { notifyOverdueTasks } from "../lib/tasks.server";
 
 /** SSE 心跳间隔：穿插注释帧，避免浏览器/代理把空闲连接判死 */
@@ -84,6 +85,7 @@ export async function loader({ request }: { request: Request }): Promise<Respons
       scanner = setInterval(() => {
         try {
           notifyOverdueTasks(db());
+          scanOrderReminderPushes(db());
           const current = requireAuth(request, appConfig().sessionCookieName);
           if (!current.ok) {
             finish();

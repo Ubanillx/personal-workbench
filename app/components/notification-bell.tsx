@@ -58,14 +58,12 @@ export function NotificationBell({ initial }: { initial: Notification[] }): Reac
   const openItem = (item: Notification): void => {
     setOpen(false);
     setItems((prev) => prev.filter((entry) => entry.id !== item.id));
-    // 跟单到期提醒不落 notifications 表，按 reminder_key 记到 order_reminder_reads
-    if (item.orderId) {
-      markRead({ orderReminderKeys: [item.id] });
-      navigate(`/orders?order=${item.orderId}`);
-      return;
-    }
-    markRead({ ids: [item.id] });
-    if (item.reportId) navigate("/reports");
+    // 跟单到期提醒按需计算、不落 notifications 表，用 reminder_key 记到 order_reminder_reads；
+    // 其余通知（含订单协作）仍按通知 id 标记已读
+    if (item.id.startsWith("order-reminder:")) markRead({ orderReminderKeys: [item.id] });
+    else markRead({ ids: [item.id] });
+    if (item.orderId) navigate(`/orders?order=${item.orderId}`);
+    else if (item.reportId) navigate("/reports");
     else if (item.taskId) navigate(`/tasks?task=${item.taskId}`);
   };
 
@@ -112,7 +110,9 @@ export function NotificationBell({ initial }: { initial: Notification[] }): Reac
     const onNotification = (event: Event): void => {
       const payload = JSON.parse((event as MessageEvent<string>).data) as Notification;
       sync.invalidate();
-      setItems((prev) => [payload, ...prev.filter((entry) => entry.id !== payload.id)].slice(0, 100));
+      // 到期提醒的推送只负责弹窗与桌面通知；列表以按需计算的结果为准，避免同一条出现两次
+      const pushedReminder = payload.eventType === "order_due" || payload.eventType === "order_overdue";
+      if (!pushedReminder) setItems((prev) => [payload, ...prev.filter((entry) => entry.id !== payload.id)].slice(0, 100));
       notification.open({
         title: payload.title,
         description: payload.message,

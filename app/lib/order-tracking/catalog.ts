@@ -6,6 +6,8 @@
  * `headerText` 里原样保留，导出时按原样写回；`label` 只取第一行，用于界面与匹配。
  */
 
+import type { OrderNodeAnchor, OrderRuleDayType } from "./rules";
+
 export type OrderNodeSourceKind = "mark" | "date" | "text" | "manual";
 export type OrderNodeDepartment = "sales" | "product";
 
@@ -40,8 +42,12 @@ export type OrderNodeDefinition = {
   /** 预留的产品部节点依赖的销售节点（用于回溯上游卡点） */
   dependencies: string[];
   /** 时效规则：基准日期与提前量；null 表示没有固定截止日 */
-  anchor: "factory_due" | "customer_etd" | null;
+  anchor: OrderNodeAnchor;
   leadDays: number | null;
+  /** anchor=node_complete 时，取哪个上游节点的完成日期 */
+  anchorNodeCode: string | null;
+  /** 提前量按自然日还是工作日算 */
+  dayType: OrderRuleDayType;
 };
 
 /** 订单信息组：按源字段一一对应，不做重命名、不合并 */
@@ -63,7 +69,7 @@ function node(
   label: string,
   sourceKind: OrderNodeSourceKind,
   seq: number,
-  extras: Partial<Pick<OrderNodeDefinition, "headerText" | "dependencies" | "anchor" | "leadDays">> = {},
+  extras: Partial<Pick<OrderNodeDefinition, "headerText" | "dependencies" | "anchor" | "leadDays" | "anchorNodeCode" | "dayType">> = {},
 ): OrderNodeDefinition {
   return {
     code,
@@ -76,21 +82,39 @@ function node(
     dependencies: extras.dependencies ?? [],
     anchor: extras.anchor ?? null,
     leadDays: extras.leadDays ?? null,
+    anchorNodeCode: extras.anchorNodeCode ?? null,
+    dayType: extras.dayType ?? "calendar",
   };
 }
 
 /** 工作流程查对组：按源表顺序 1–27 */
 export const ORDER_NODE_CATALOG: readonly OrderNodeDefinition[] = [
-  node("audit_sc", "审核SC", "mark", 1),
+  node("audit_sc", "审核SC", "mark", 1, { anchor: "order_created", leadDays: 2, dayType: "workday" }),
   node("customer_signback", "客户回签", "mark", 2),
-  node("deposit_lc", "定金&LC进度", "mark", 3),
-  node("lc_supplement", "补充LC进入亿星", "mark", 4),
+  node("deposit_lc", "定金&LC进度", "mark", 3, { anchor: "node_complete", anchorNodeCode: "audit_sc", leadDays: 7 }),
+  node("lc_supplement", "补充LC进入亿星", "mark", 4, { anchor: "node_complete", anchorNodeCode: "deposit_lc", leadDays: 0 }),
   node("customer_fulfillment", "客户履约", "mark", 5),
-  node("factory_contract_issue", "下工厂合同", "mark", 6),
-  node("factory_signback", "工厂回签", "mark", 7),
+  node("factory_contract_issue", "下工厂合同", "mark", 6, {
+    anchor: "node_complete",
+    anchorNodeCode: "deposit_lc",
+    leadDays: 3,
+  }),
+  node("factory_signback", "工厂回签", "mark", 7, {
+    anchor: "node_complete",
+    anchorNodeCode: "factory_contract_issue",
+    leadDays: 3,
+  }),
   node("production_detail_confirm", "生产细节确认", "mark", 8),
-  node("bulk_sample_sign", "是否要签大货样", "mark", 9),
-  node("color_sample_sign", "是否要签色样", "mark", 10),
+  node("bulk_sample_sign", "是否要签大货样", "mark", 9, {
+    anchor: "node_complete",
+    anchorNodeCode: "factory_contract_issue",
+    leadDays: 10,
+  }),
+  node("color_sample_sign", "是否要签色样", "mark", 10, {
+    anchor: "node_complete",
+    anchorNodeCode: "factory_contract_issue",
+    leadDays: 10,
+  }),
   node("line_inspection", "是否线验", "mark", 11),
   node("testing_certificate", "测试/证书类工作", "mark", 12),
   node("marking_material", "唛头资料", "mark", 13, {
@@ -112,9 +136,15 @@ export const ORDER_NODE_CATALOG: readonly OrderNodeDefinition[] = [
   node("dispatch_shipping", "派单给船务", "mark", 17, {
     headerText: "派单给船务\n唛头资料&工厂交期确认ok即可派单",
     dependencies: ["marking_material"],
+    anchor: "factory_due",
+    leadDays: 10,
   }),
   node("dispatch_notes", "派单注意事项", "text", 18),
-  node("third_party_inspection", "是否需要客验/三方验货", "text", 19),
+  node("third_party_inspection", "是否需要客验/三方验货", "text", 19, {
+    anchor: "inspection_date",
+    leadDays: 5,
+    dayType: "workday",
+  }),
   node("inspection_date", "验货日期", "date", 20),
   node("planned_sailing", "计划船期", "date", 21),
   node("inspection_photos", "发验货图片", "mark", 22),
@@ -138,6 +168,8 @@ export const PRODUCT_NODE_CATALOG: readonly OrderNodeDefinition[] = [
     dependencies: ["production_detail_confirm"],
     anchor: null,
     leadDays: null,
+    anchorNodeCode: null,
+    dayType: "calendar",
   },
   {
     code: "manual_production",
@@ -150,6 +182,8 @@ export const PRODUCT_NODE_CATALOG: readonly OrderNodeDefinition[] = [
     dependencies: ["order_docs"],
     anchor: null,
     leadDays: null,
+    anchorNodeCode: null,
+    dayType: "calendar",
   },
 ];
 

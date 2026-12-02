@@ -194,6 +194,8 @@ React Router 会将浏览器 `Origin: https://192.168.3.251` 与它比较，不�
 > 常驻 SSE `GET /api/notifications/stream`（`text/event-stream`，按收件人实时推送）。
 > 二者的写入点是同一处 `app/lib/notifications.server.ts` 的 `createNotification`（落库 + 进程内事件总线），
 > 前端由 `app/components/notification-bell.tsx` 消费并触发浏览器桌面通知。
+> 跟单到期提醒额外有一条按需计算的通道（`order-tracking/reminders.server.ts`）：铃铛列表以计算结果为准，
+> 开启推送的节点由 SSE 扫描写入 `order_due` / `order_overdue` 通知，只用于实时弹窗与桌面通知。
 
 | 方法   | 路径                           | 说明                                                                                |
 | ------ | ------------------------------ | ----------------------------------------------------------------------------------- |
@@ -333,22 +335,22 @@ SSE 的 `notification` 事件重新鉴权并校验任务可见性；`resync` 事
 
 UI 层统一使用 **antd v6**（`antd@6.6.3` + `@ant-design/icons@6.3.4`）：`app/root.tsx` 用 `ConfigProvider`（`locale=zh_CN`、`theme.token.colorPrimary=#1677ff`）与 `AntdApp` 包裹整棵树，反馈组件一律走 `AntdApp.useApp()`。组件 API 规范、v6 差异清单与 `antd lint` 门禁见 `CODE_STYLE.md` 第 10 节。
 
-| 文件                                       | 职责                                                                                                                                        |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `app/root.tsx`                             | 入口外壳：`ConfigProvider`(zh_CN + 主题) → `AntdApp` → antd `Layout`（Sider 导航 + Header 实时通知铃铛/用户/退出）+ `Outlet`                |
-| `app/routes.ts`                            | 路由表：页面 + `api` 资源路由，按域展开                                                                                                     |
-| `app/routes/{login,register,password}.tsx` | 用户名密码登录页（`POST` 到本页 action → 建会话 Cookie → 重定向）                                                                           |
-| `app/routes/dashboard.tsx`                 | 首页概览（只读展板：统计卡 + 状态分布 + 到期任务 + 待办/随手记/文件；无编辑入口）                                                           |
-| `app/routes/tasks.tsx`                     | 任务列表/详情/时间线/评论/进度，以及**企微导入抽屉**、**跟单表导入抽屉**的入口（最重的页面）                                                |
-| `app/routes/orders.tsx`                    | 销售跟单：汇总表（与源表同构）、六维看板、卡点视图（按负责人汇总逾期/待前置节点）、订单详情（27 节点勾选 / 改派 / 产品部挂载位 / 操作记录） |
-| `app/components/wecom-import-drawer.tsx`   | 企微导入抽屉：粘贴聊天记录 → 解析 → 逐条校对 → 批量导入（调用 `/api/inbox/*`，导入完回刷任务列表）                                          |
-| `app/routes/reports.tsx`                   | 周报提交、上传新版本、审批/退回、下载（管理员无上传入口，D-46）                                                                             |
-| `app/routes/{todos,notes}.tsx`             | 待办与随手记（列表 + 行内编辑 + 删除）                                                                                                      |
-| `app/routes/files.tsx`                     | 重要文件库（含可选 WebDAV 通道：「选择文件」进表单 +「浏览 WebDAV」选中即登记 / 上传，见 `WEBDAV.md`）                                      |
-| `app/routes/{settings,join,review}.tsx`    | 设置页（组织/成员/账号 + 每账号一份的 WebDAV 连接 + **按组织**的周报上传目录 + admin 专属「跟单协作」开关，按角色显示 Tab）；验收视图       |
-| `app/lib/*.server.ts`                      | 共用的 UI 辅助与页面级数据整形（`ui.server.ts`）                                                                                            |
-| `app/components/placeholder-page.tsx`      | 迁移期占位页组件；8/8 页面迁移完成后已无页面使用                                                                                            |
-| `app/styles/layout.css`                    | 结构性辅助类（antd 之外的少量样式）                                                                                                         |
+| 文件                                       | 职责                                                                                                                                                                 |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app/root.tsx`                             | 入口外壳：`ConfigProvider`(zh_CN + 主题) → `AntdApp` → antd `Layout`（Sider 导航 + Header 实时通知铃铛/用户/退出）+ `Outlet`                                         |
+| `app/routes.ts`                            | 路由表：页面 + `api` 资源路由，按域展开                                                                                                                              |
+| `app/routes/{login,register,password}.tsx` | 用户名密码登录页（`POST` 到本页 action → 建会话 Cookie → 重定向）                                                                                                    |
+| `app/routes/dashboard.tsx`                 | 首页概览（只读展板：统计卡 + 状态分布 + 到期任务 + 待办/随手记/文件；无编辑入口）                                                                                    |
+| `app/routes/tasks.tsx`                     | 任务列表/详情/时间线/评论/进度，以及**企微导入抽屉**、**跟单表导入抽屉**的入口（最重的页面）                                                                         |
+| `app/routes/orders.tsx`                    | 销售跟单：汇总表（与源表同构）、六维看板、卡点视图（按负责人汇总逾期/待前置节点）、订单详情（27 节点勾选 / 改派 / 产品部挂载位 / 操作记录）                          |
+| `app/components/wecom-import-drawer.tsx`   | 企微导入抽屉：粘贴聊天记录 → 解析 → 逐条校对 → 批量导入（调用 `/api/inbox/*`，导入完回刷任务列表）                                                                   |
+| `app/routes/reports.tsx`                   | 周报提交、上传新版本、审批/退回、下载（管理员无上传入口，D-46）                                                                                                      |
+| `app/routes/{todos,notes}.tsx`             | 待办与随手记（列表 + 行内编辑 + 删除）                                                                                                                               |
+| `app/routes/files.tsx`                     | 重要文件库（含可选 WebDAV 通道：「选择文件」进表单 +「浏览 WebDAV」选中即登记 / 上传，见 `WEBDAV.md`）                                                               |
+| `app/routes/{settings,join,review}.tsx`    | 设置页（组织/成员/账号 + 每账号一份的 WebDAV 连接 + **按组织**的周报上传目录 + **按组织**的「跟单提醒」策略 + admin 专属「跟单协作」开关，按角色显示 Tab）；验收视图 |
+| `app/lib/*.server.ts`                      | 共用的 UI 辅助与页面级数据整形（`ui.server.ts`）                                                                                                                     |
+| `app/components/placeholder-page.tsx`      | 迁移期占位页组件；8/8 页面迁移完成后已无页面使用                                                                                                                     |
+| `app/styles/layout.css`                    | 结构性辅助类（antd 之外的少量样式）                                                                                                                                  |
 
 **页面实现的七条约定**（完整说明与代码示例见 `FULLSTACK_MIGRATION.md` Phase 3）：loader 取数不绕 HTTP；写操作走本页 `action` 或
 已共享同一份实现的 `/api`；刷新用 `useRevalidator()`；页面用 `requireUserOrRedirect`、API 用 `requireAuth / requireManager / requireAdmin`；
