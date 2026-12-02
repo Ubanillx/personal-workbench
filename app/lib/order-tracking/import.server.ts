@@ -4,12 +4,10 @@ import { isLeadershipUser } from "./access.server";
 import { ORDER_NODE_CATALOG, PRODUCT_NODE_CATALOG, type OrderNodeDefinition } from "./catalog";
 import { createCollaborationRequest } from "./collaboration-requests.server";
 import { parseOrderTrackingWorkbook, type OrderParseResult, type ParsedOrderNode, type ParsedOrderRow } from "./parse.server";
-import { computeNodeDue, type OrderNodeAnchor } from "./rules";
+import { ensureOrderNodeRules, recomputeOrderDueDates } from "./rule-store.server";
 import { orderCollaborationSettings } from "./settings.server";
 
 const BATCH_SIZE = 50;
-
-type Rule = { anchor: OrderNodeAnchor; leadDays: number | null };
 
 export type ImportFailure = { row: number; reasons: string[] };
 
@@ -98,43 +96,9 @@ function salespersonIndex(orgId: string): Map<string, { id: string; name: string
   return index;
 }
 
-function ensureRules(orgId: string): Map<string, Rule> {
-  const database = db();
-  const stamp = now();
-  for (const definition of [...ORDER_NODE_CATALOG, ...PRODUCT_NODE_CATALOG]) {
-    run(
-      database,
-      `INSERT OR IGNORE INTO order_node_rules(id,org_id,node_code,anchor,lead_days,dependency_codes,updated_at)
-       VALUES(?,?,?,?,?,?,?)`,
-      randomUUID(),
-      orgId,
-      definition.code,
-      definition.anchor,
-      definition.leadDays,
-      JSON.stringify(definition.dependencies),
-      stamp,
-    );
-  }
-  const rules = new Map<string, Rule>();
-  for (const row of rows<Record<string, unknown>>(
-    database,
-    "SELECT node_code AS code, anchor, lead_days AS leadDays FROM order_node_rules WHERE org_id=?",
-    orgId,
-  )) {
-    rules.set(String(row.code), {
-      anchor: row.anchor === "factory_due" || row.anchor === "customer_etd" ? row.anchor : null,
-      leadDays: row.leadDays === null || row.leadDays === undefined ? null : Number(row.leadDays),
-    });
-  }
-  return rules;
-}
-
-function nodeDue(definition: OrderNodeDefinition, rule: Rule | undefined, row: ParsedOrderRow, parsed: ParsedOrderNode): string | null {
-  if (definition.sourceKind === "date") return parsed.dueDate;
-  return computeNodeDue(rule?.anchor ?? definition.anchor, rule?.leadDays ?? definition.leadDays, {
-    factoryDue: row.order.factoryContractDue,
-    customerEtd: row.order.customerContractEtd,
-  });
+/** 手动日期节点由源表直接给日期；自动时效节点先写 null，写完整单后统一按规则重算 */
+function nodeDue(definition: OrderNodeDefinition, parsed: ParsedOrderNode): string | null {
+  return definition.sourceKind === "date" ? parsed.dueDate : null;
 }
 
 /* ------------------------------------------------------------------ 预检 */
@@ -208,7 +172,7 @@ type NodeWrite = {
   rawMark: string;
 };
 
-function nodeWrites(parsed: OrderParseResult["rows"][number], rules: Map<string, Rule>): NodeWrite[] {
+function nodeWrites(parsed: OrderParseResult["rows"][number]): NodeWrite[] {
   return ORDER_NODE_CATALOG.map((definition) => {
     const parsedNode = parsed.nodes.find((node) => node.code === definition.code);
     const fallback: ParsedOrderNode = {
@@ -225,7 +189,7 @@ function nodeWrites(parsed: OrderParseResult["rows"][number], rules: Map<string,
       definition,
       parsed: current,
       status: current.status,
-      dueDate: nodeDue(definition, rules.get(definition.code), parsed, current),
+      dueDate: nodeDue(definition, current),
       remark: current.remark,
       rawMark: current.rawMark,
     };
@@ -475,7 +439,7 @@ export function importOrderTracking(user: User, buffer: Buffer, fileName: string
     return { ok: false, code: "VALIDATION_ERROR", message: parsed.errors[0] ?? "没有识别到表头", status: 400 };
   }
   const database = db();
-  const rules = ensureRules(org.orgId);
+  ensureOrderNodeRules(org.orgId);
   const people = salespersonIndex(org.orgId);
   const batchId = randomUUID();
   const fileHash = hash(buffer.toString("base64"));
@@ -539,12 +503,14 @@ export function importOrderTracking(user: User, buffer: Buffer, fileName: string
         const order = upsertOrder(user, org.orgId, batchId, fileName, parsed.sheetName, row, people);
         if (order.created) batchCreated += 1;
         else batchUpdated += 1;
-        const writes = nodeWrites(row, rules);
+        const writes = nodeWrites(row);
         // 节点责任人默认是跟单员（导入人），不是销售员
         for (const write of writes) {
           writeNode(order.id, write, { id: user.id, name: user.name }, stamp);
         }
         writeProductMounts(order.id, stamp);
+        // 节点写完才能解析「上游节点完成日」这类锚点，统一在这一步落截止日
+        recomputeOrderDueDates(database, order.id);
         recompute(database, order.id);
         batchSuccess += 1;
       }

@@ -15,6 +15,7 @@ import {
 } from "./grants.server";
 import { notifyOrderAssigned, notifyOrderUpdated } from "./notify.server";
 import { activeOrgMembers, crossOrgMembers, crossOrgReceiverOptions, isActiveReceiver, orgReceiverOptions } from "./receivers.server";
+import { recomputeOrderDueDates } from "./rule-store.server";
 import { orderCollaborationSettings } from "./settings.server";
 
 /* ------------------------------------------------------------------ 类型 */
@@ -758,6 +759,10 @@ export function updateOrderNode(
       );
       event(database, orderId, node, "mount", node.status, "pending", user, "取消挂载");
       revokeEmptyNodeGrants(database, orderId);
+    }
+    // 完成 / 重开 / 不适用会改变「上游节点完成日」锚点，下游截止日要跟着出现或清空
+    if (input.action === "complete" || input.action === "reopen" || input.action === "skip" || input.action === "restore") {
+      recomputeOrderDueDates(database, orderId);
     }
     const progressPercent = recomputeProgress(database, orderId);
     database.exec("RELEASE order_node_update");
