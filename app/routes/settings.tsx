@@ -23,6 +23,7 @@ import {
   createOrganization,
   decideJoinRequest,
   DEFAULT_ACCOUNT_SORT,
+  deleteAccount,
   DEFAULT_MEMBER_SORT,
   DEFAULT_ORG_SORT,
   inviteMember,
@@ -216,6 +217,10 @@ export async function action({ request }: { request: Request }): Promise<ActionR
       return toActionResult(setMemberRole(user, memberId, "member"), "已降为普通用户");
     case "remove-member":
       return toActionResult(removeMember(user, memberId), "已移出组织：该账号回到「未加入」状态");
+    case "delete-account": {
+      if (!isAdmin) return { error: "只有管理员可以删除账号" };
+      return toActionResult(deleteAccount(user, memberId), "账号已删除");
+    }
     case "reset-password": {
       if (!isAdmin) return { error: "只有管理员可以重置密码" };
       const reset = await resetUserPassword(user, memberId, { password: payload.password, generate: payload.generate });
@@ -448,6 +453,7 @@ export default function SettingsRoute(): React.ReactElement {
             scope={data.scope}
             organizations={data.organizations}
             onScopeChange={(scope) => patchParams({ scope })}
+            post={post}
             busy={busy}
             onOpenMembers={() => openMembers()}
             onImported={() => void revalidator.revalidate()}
