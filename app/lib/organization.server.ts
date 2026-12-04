@@ -479,6 +479,60 @@ export async function resetUserPassword(
   return { ok: true, data: { id: memberId, orgId: null } };
 }
 
+/**
+ * 「业务数据」清单：只要账号在其中任一类留下记录，就不允许删除（只能停用）。
+ * 这些列要么是业务归属（负责人/发布人/销售员），要么是历史台账（评论、动态、导入批次）；
+ * 个人配置类数据（会话、WebDAV、提醒已读、维度）随账号级联清理，不算业务数据。
+ */
+const ACCOUNT_DATA_CHECKS: { label: string; sql: string }[] = [
+  { label: "任务", sql: "SELECT COUNT(*) AS n FROM tasks WHERE ? IN (owner_id, created_by)" },
+  { label: "周报", sql: "SELECT COUNT(*) AS n FROM weekly_reports WHERE owner_id=?" },
+  { label: "组织", sql: "SELECT COUNT(*) AS n FROM organizations WHERE created_by=?" },
+  { label: "销售订单", sql: "SELECT COUNT(*) AS n FROM sales_orders WHERE ? IN (created_by, salesperson_id)" },
+  { label: "订单节点", sql: "SELECT COUNT(*) AS n FROM order_nodes WHERE ? IN (assignee_id, completed_by)" },
+  { label: "任务评论", sql: "SELECT COUNT(*) AS n FROM task_comments WHERE author_id=?" },
+  { label: "任务进度", sql: "SELECT COUNT(*) AS n FROM task_progress_logs WHERE author_id=?" },
+  { label: "任务动态", sql: "SELECT COUNT(*) AS n FROM task_events WHERE actor_id=?" },
+  { label: "跟单操作记录", sql: "SELECT COUNT(*) AS n FROM order_node_events WHERE actor_id=?" },
+  { label: "订单导入批次", sql: "SELECT COUNT(*) AS n FROM order_import_batches WHERE imported_by=?" },
+  { label: "协作申请", sql: "SELECT COUNT(*) AS n FROM order_collaboration_requests WHERE requester_id=?" },
+];
+
+function accountBusinessData(accountId: string): string[] {
+  const hits: string[] = [];
+  for (const check of ACCOUNT_DATA_CHECKS) {
+    const row = one<{ n: number }>(db(), check.sql, accountId);
+    if (Number(row?.n ?? 0) > 0) hits.push(check.label);
+  }
+  return hits;
+}
+
+/**
+ * 彻底删除账号（仅管理员，设置 → 账号总览）。
+ * 只允许删除没有留下业务数据的账号：任务/周报/组织/订单等一旦存在就拒绝，提示改用停用；
+ * 不能删除自己、`admin`，也不能删掉本组织最后一名 `manager`。
+ */
+export function deleteAccount(user: User, accountId: string): OrgSuccess<{ id: string }> | OrgFailure {
+  if (user.role !== "admin") return forbidden("只有管理员可以删除账号");
+  const target = one<{ id: string; role: string; orgId: string | null }>(
+    db(),
+    "SELECT id, role, org_id AS orgId FROM users WHERE id=?",
+    accountId,
+  );
+  if (!target) return { ok: false, response: notFound() };
+  if (target.id === user.id) return badRequest("不能删除当前登录账号", "SELF_DELETE");
+  if (target.role === "admin") return badRequest("管理员账号不能删除", "ADMIN_PROTECTED");
+  if (target.role === "manager" && target.orgId && managerCount(target.orgId) <= 1) {
+    return badRequest("这是本组织最后一名组织管理者，请先指定继任者", "LAST_MANAGER");
+  }
+  const hits = accountBusinessData(accountId);
+  if (hits.length) {
+    return badRequest(`该账号已有业务数据（${hits.join("、")}），不能删除；请改用「停用」`, "ACCOUNT_HAS_DATA");
+  }
+  run(db(), "DELETE FROM users WHERE id=?", accountId);
+  return { ok: true, data: { id: accountId } };
+}
+
 /** 目标成员是否归当前管理者管：admin 管所有人；manager 只管本组织成员 */
 function checkManageTarget(user: User, member: Record<string, unknown>): boolean {
   if (user.role === "admin") return true;

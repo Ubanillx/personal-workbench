@@ -350,6 +350,10 @@ async function main(): Promise<void> {
       settingsAccountsHtml.includes("账号总览") && settingsAccountsHtml.includes("阿尔法成员甲"),
     );
     check("账号总览提供「批量导入成员」入口", settingsAccountsHtml.includes("批量导入成员"));
+    check(
+      "账号总览提供「停用账号」与「删除账号」入口",
+      settingsAccountsHtml.includes('aria-label="停用账号"') && settingsAccountsHtml.includes('aria-label="删除账号"'),
+    );
 
     // WebDAV 配置按账号走：管理员与组织管理者都能打开这个 Tab（D-43）；
     // 「周报上传」卡的作用域是**一个组织**（D-53）：组织管理者配本组织，管理员可换组织。

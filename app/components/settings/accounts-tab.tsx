@@ -1,23 +1,39 @@
 import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Card, Empty, Flex, Input, Modal, Radio, Select, Space, Table, Tag, Typography, type TableProps } from "antd";
-import { KeyOutlined, UploadOutlined, UserAddOutlined } from "@ant-design/icons";
+import {
+  App as AntdApp,
+  Button,
+  Card,
+  Empty,
+  Flex,
+  Input,
+  Modal,
+  Radio,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  type TableProps,
+} from "antd";
+import { CheckCircleOutlined, DeleteOutlined, KeyOutlined, StopOutlined, UploadOutlined, UserAddOutlined } from "@ant-design/icons";
 import { useFetcher } from "react-router";
 import type { Organization } from "../../../shared/types/domain";
 import { TableToolbar } from "../crud-toolbar";
 import { useListParams, useServerTable } from "../crud-hooks";
 import { dataTable } from "../table-layout";
 import type { Paged } from "../../lib/paging";
-import { RowActions, type RowAction } from "../crud-actions";
+import { confirmAction, confirmDanger, RowActions, type RowAction } from "../crud-actions";
 import { ACCOUNT_ROLE_FILTER_OPTIONS, FILTER_ALL, FILTER_NONE, ROLE_COLOR, ROLE_LABEL, STATE_FILTER_OPTIONS } from "./constants";
 import { MemberImportDrawer } from "./member-import-drawer";
-import type { Me, MemberRow } from "./types";
+import type { Me, MemberRow, PostPayload } from "./types";
 
 /**
  * Tab3「账号总览」（仅管理员）——原 `/admin` 页的账号维度视图。
  *
- * 这里只读：可搜索、可按组织与角色筛选。「拉入组织」不再在本 Tab 提供独立表单，
- * 未加入账号给一个「到组织与成员里添加」的引导，避免同一动作两个入口。
+ * 可搜索、可按组织与角色筛选，并可对账号执行停用/启用、删除与重置密码。
+ * 「拉入组织」不在本 Tab 提供独立表单：未加入账号给一个「到组织与成员里添加」的引导，
+ * 避免同一动作两个入口。
  */
 type Props = {
   me: Me;
@@ -28,6 +44,8 @@ type Props = {
   scope: string;
   organizations: Organization[];
   onScopeChange: (scope: string) => void;
+  /** 停用/启用、删除账号走页面 action（与「组织与成员」Tab 同一套提交） */
+  post: PostPayload;
   busy: boolean;
   /** 跳到「组织与成员」Tab */
   onOpenMembers: () => void;
@@ -45,10 +63,12 @@ export function AccountsTab({
   scope,
   organizations,
   onScopeChange,
+  post,
   busy,
   onOpenMembers,
   onImported,
 }: Props): React.ReactElement {
+  const { modal } = AntdApp.useApp();
   /**
    * 筛选条件放在 URL 上（与其它列表页同一套）：关键词 / 角色 / 状态都在**服务端**过滤，
    * 这样分页才对得上（原来它们在浏览器里过滤当前页）。`?scope=` 由外壳的 `onScopeChange` 写。
@@ -112,6 +132,25 @@ export function AccountsTab({
     if (data?.ok) setResetResult(data.reset ?? { username: resetTarget?.username ?? "", password: null });
   }, [resetFetcher.state, resetFetcher.data, resetSubmitting, resetTarget]);
 
+  const toggleAccount = (account: MemberRow): void => {
+    const active = account.isActive === 1;
+    (active ? confirmDanger : confirmAction)(modal, {
+      title: `${active ? "停用" : "启用"} ${account.name}？`,
+      content: active ? "停用后该账号立即失去会话，无法登录，直到重新启用。" : "启用后该账号可以重新登录并访问所属组织数据。",
+      okText: active ? "停用" : "启用",
+      onOk: () => post({ intent: "toggle-member", memberId: account.id, active: !active }),
+    });
+  };
+
+  const removeAccount = (account: MemberRow): void => {
+    confirmDanger(modal, {
+      title: `删除账号：${account.name}？`,
+      content: "删除后不可恢复。仅当该账号没有任务、周报、跟单等业务数据时才允许删除；有业务数据请改用「停用」。",
+      okText: "删除账号",
+      onOk: () => post({ intent: "delete-account", memberId: account.id }),
+    });
+  };
+
   const scopeOptions = [
     { value: FILTER_ALL, label: `全部账号（${accountTotal}）` },
     { value: FILTER_NONE, label: `未加入任何组织（${unassignedCount}）` },
@@ -172,8 +211,8 @@ export function AccountsTab({
     {
       title: "操作",
       key: "actions",
-      // 两个图标动作按钮（去加入组织 / 重置密码）的宽度
-      width: 160,
+      // 图标动作按钮平铺（去加入组织 / 重置密码 / 停用启用 / 删除），每个约 36px
+      width: 200,
       align: "right",
       ellipsis: false,
       render: (_value, account) => {
@@ -190,6 +229,20 @@ export function AccountsTab({
           });
         }
         actions.push({ key: "reset-password", label: "重置密码", icon: <KeyOutlined />, onClick: () => openReset(account) });
+        actions.push({
+          key: "toggle",
+          label: account.isActive === 1 ? "停用账号" : "启用账号",
+          icon: account.isActive === 1 ? <StopOutlined /> : <CheckCircleOutlined />,
+          onClick: () => toggleAccount(account),
+        });
+        actions.push({
+          key: "delete",
+          label: account.role === "admin" ? "管理员账号不能删除" : "删除账号",
+          icon: <DeleteOutlined />,
+          tone: "danger",
+          disabled: account.role === "admin",
+          onClick: () => removeAccount(account),
+        });
         return <RowActions disabled={busy} actions={actions} />;
       },
     },
