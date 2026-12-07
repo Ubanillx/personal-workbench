@@ -1203,7 +1203,19 @@ async function main(): Promise<void> {
     );
     check("未登录不能下载导入模板", (await fetch(`${base}/api/order-import/template?kind=orders`)).status === 401);
 
-    // 7) 退出登录并确认会话失效
+    // 7) 移出成员后，设置页成员列表（服务端分页 membersPage）必须立刻不再显示该账号
+    const removeMemberA2 = await fetch(`${base}/api/members/${IDS.userMemberA2}`, {
+      method: "DELETE",
+      headers: { cookie: manager.cookie },
+    });
+    check("组织管理者可以移出本组织成员", removeMemberA2.status === 200, `status=${removeMemberA2.status}`);
+    const membersAfterRemove = await pageHtml("/settings?tab=members", manager.cookie);
+    // hydration JSON（loader 数据）里仍会带候选账号；只看实际渲染的 DOM
+    const visibleMembers = membersAfterRemove.replace(/<script[\s\S]*?<\/script>/giu, "");
+    check("移出后设置页成员列表不再显示该账号", !visibleMembers.includes("member-a2@local.invalid"), "member-a2@local.invalid");
+    check("移出后成员列表仍显示其他成员", visibleMembers.includes("member-a@local.invalid"));
+
+    // 8) 退出登录并确认会话失效
     const logout = await fetch(`${base}/logout`, { method: "POST", redirect: "manual", headers: { cookie } });
     check("POST /logout 重定向回登录页", logout.status === 302, `status=${logout.status}`);
     const afterLogout = await fetch(`${base}/`, { headers: { cookie }, redirect: "manual" });

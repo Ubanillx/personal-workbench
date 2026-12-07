@@ -1,9 +1,9 @@
 {
   "meta": {
-    "generatedAt": "2026-12-04T10:02:02.888Z",
+    "generatedAt": "2026-12-07T02:25:23.568Z",
     "entry": "npm run serve",
     "node": "22.22.2",
-    "caseCount": 449
+    "caseCount": 451
   },
   "responses": [
     {
@@ -3853,6 +3853,80 @@
       }
     },
     {
+      "name": "org.members.list.managerA.after-remove",
+      "role": "managerA",
+      "request": {
+        "method": "GET",
+        "path": "/api/organizations/org-alpha/members"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": [
+          {
+            "id": "user-manager-a",
+            "username": "manager-a",
+            "email": "manager-a@local.invalid",
+            "name": "阿尔法管理者",
+            "role": "manager",
+            "orgId": "org-alpha",
+            "orgName": "阿尔法组",
+            "isActive": 1,
+            "mustChangePassword": 0,
+            "createdAt": "<ts>"
+          },
+          {
+            "id": "user-must-change",
+            "username": "must-change",
+            "email": "must-change@local.invalid",
+            "name": "待改密用户",
+            "role": "member",
+            "orgId": "org-alpha",
+            "orgName": "阿尔法组",
+            "isActive": 1,
+            "mustChangePassword": 0,
+            "createdAt": "<ts>"
+          },
+          {
+            "id": "user-member-a2",
+            "username": "member-a2",
+            "email": "member-a2@local.invalid",
+            "name": "阿尔法成员乙",
+            "role": "member",
+            "orgId": "org-alpha",
+            "orgName": "阿尔法组",
+            "isActive": 1,
+            "mustChangePassword": 0,
+            "createdAt": "<ts>"
+          },
+          {
+            "id": "user-member-a",
+            "username": "member-a",
+            "email": "member-a@local.invalid",
+            "name": "阿尔法成员甲",
+            "role": "member",
+            "orgId": "org-alpha",
+            "orgName": "阿尔法组",
+            "isActive": 1,
+            "mustChangePassword": 0,
+            "createdAt": "<ts>"
+          }
+        ]
+      }
+    },
+    {
       "name": "org.invite.admin",
       "role": "admin",
       "request": {
@@ -3947,6 +4021,31 @@
           "id": "user-no-org",
           "orgId": null
         }
+      }
+    },
+    {
+      "name": "org.members.list.admin.new-org.after-remove",
+      "role": "admin",
+      "request": {
+        "method": "GET",
+        "path": "/api/organizations/<uuid>/members"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": []
       }
     },
     {
