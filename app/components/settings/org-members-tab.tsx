@@ -213,7 +213,12 @@ export function OrgMembersTab({
                     ? "本组织最后一名组织管理者不能被降级，需要先指定继任者。"
                     : "组织管理者可以管理本组织成员、审批申请并管理本组织全部任务。",
                 okText: member.role === "manager" ? "降为普通用户" : "设为组织管理者",
-                onOk: () => post({ intent: member.role === "manager" ? "demote" : "promote", memberId: member.id }),
+                onOk: () =>
+                  post({
+                    intent: member.role === "manager" ? "demote" : "promote",
+                    memberId: member.id,
+                    orgId: current?.id ?? "",
+                  }),
               }),
           },
           {
@@ -243,7 +248,7 @@ export function OrgMembersTab({
                 title: `把 ${member.name} 移出组织？`,
                 content: "该账号会退回「未加入」状态，之后可以重新申请或由管理者拉入。",
                 okText: "移出组织",
-                onOk: () => post({ intent: "remove-member", memberId: member.id }),
+                onOk: () => post({ intent: "remove-member", memberId: member.id, orgId: current?.id ?? "" }),
               }),
           },
         ];
@@ -580,10 +585,10 @@ export function OrgMembersTab({
             post({ intent: "invite", orgId: current.id, accountId: values.accountId });
           }}
         >
-          <Alert type="info" showIcon title="可直接添加未加入组织的账号" description="添加后成员会收到通知。" />
+          <Alert type="info" showIcon title="可添加尚未加入本组织的账号" description="该账号可以同时属于多个组织；添加后会收到通知。" />
           <AntdForm.Item
             name="accountId"
-            label="无组织账号"
+            label="候选账号"
             rules={[{ required: true, message: "请选择要拉入的账号" }]}
             style={{ marginTop: 16 }}
           >

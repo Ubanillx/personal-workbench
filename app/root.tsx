@@ -34,7 +34,9 @@ import "dayjs/locale/zh-cn";
 import type { Notification } from "../shared/types/domain";
 import { BrandLogo, brandLogoUrl } from "./components/brand-logo";
 import { NotificationBell } from "./components/notification-bell";
+import { OrgSwitcher, type OrgOption } from "./components/org-switcher";
 import { db } from "./lib/db.server";
+import { listMemberships } from "./lib/memberships.server";
 import { notificationFeed } from "./lib/notification-feed.server";
 import { currentUser } from "./lib/ui.server";
 import "./styles/layout.css";
@@ -169,9 +171,16 @@ type SessionUser = {
 
 export async function loader({ request }: { request: Request }) {
   const user = currentUser(request);
-  if (!user) return { user: null, notifications: [] as Notification[] };
+  if (!user) return { user: null, notifications: [] as Notification[], memberships: [] as OrgOption[] };
   const unread = notificationFeed(db(), user, true);
-  return { user: user as SessionUser, notifications: unread };
+  // 顶部切换器只列「当前有效」的成员关系：未结束且组织未归档
+  const memberships: OrgOption[] =
+    user.role === "admin"
+      ? []
+      : listMemberships(user.id)
+          .filter((row) => row.endedAt === null && row.orgStatus === "active")
+          .map((row) => ({ orgId: row.orgId, orgName: row.orgName, role: row.role }));
+  return { user: user as SessionUser, notifications: unread, memberships };
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -197,17 +206,27 @@ export function Layout({ children }: { children: React.ReactNode }) {
 }
 
 export default function Root() {
-  const { user, notifications } = useLoaderData<typeof loader>();
+  const { user, notifications, memberships } = useLoaderData<typeof loader>();
   // 未入组的普通账号只能待在 /join（或强制改密 /password），用全屏页而不是带侧栏的工作台壳
   const inWorkbench = Boolean(user && (user.role === "admin" || user.orgId));
   return (
     <ConfigProvider locale={zhCN} theme={workbenchTheme} componentSize="medium">
-      <AntdApp>{inWorkbench && user ? <AuthenticatedShell user={user} notifications={notifications} /> : <Outlet />}</AntdApp>
+      <AntdApp>
+        {inWorkbench && user ? <AuthenticatedShell user={user} notifications={notifications} memberships={memberships} /> : <Outlet />}
+      </AntdApp>
     </ConfigProvider>
   );
 }
 
-function AuthenticatedShell({ user, notifications }: { user: SessionUser; notifications: Notification[] }): React.ReactElement {
+function AuthenticatedShell({
+  user,
+  notifications,
+  memberships,
+}: {
+  user: SessionUser;
+  notifications: Notification[];
+  memberships: OrgOption[];
+}): React.ReactElement {
   const location = useLocation();
   const navigate = useNavigate();
   const [mobile, setMobile] = useState(false);
@@ -268,6 +287,7 @@ function AuthenticatedShell({ user, notifications }: { user: SessionUser; notifi
             ) : null}
           </Space>
           <Space size="small" align="center" className="header-actions">
+            <OrgSwitcher memberships={memberships} activeOrgId={user.orgId} isAdmin={user.role === "admin"} />
             <NotificationBell initial={notifications} />
             <Dropdown
               trigger={["click"]}
@@ -287,7 +307,6 @@ function AuthenticatedShell({ user, notifications }: { user: SessionUser; notifi
             </Dropdown>
             <span className="account-details">
               <Tag color={ROLE_COLOR[user.role]}>{ROLE_LABEL[user.role]}</Tag>
-              {user.orgName ? <Tag>{user.orgName}</Tag> : null}
             </span>
             <form method="post" action="/logout">
               <Button color="default" variant="text" icon={<LogoutOutlined />} htmlType="submit">

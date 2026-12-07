@@ -15,7 +15,14 @@ function orderContext(orderId: string): OrderContext | null {
 
 function managerIds(orgId: string | null): string[] {
   if (!orgId) return [];
-  return rows<{ id: string }>(db(), "SELECT id FROM users WHERE org_id=? AND role='manager' AND is_active=1", orgId).map((row) => row.id);
+  return rows<{ id: string }>(
+    db(),
+    `SELECT u.id AS id
+       FROM organization_memberships m
+       JOIN users u ON u.id = m.user_id
+      WHERE m.org_id=? AND m.role='manager' AND m.ended_at IS NULL AND u.is_active=1`,
+    orgId,
+  ).map((row) => row.id);
 }
 
 function ownerRecipients(context: OrderContext): string[] {

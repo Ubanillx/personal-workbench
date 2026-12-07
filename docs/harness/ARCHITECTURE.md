@@ -10,7 +10,7 @@
 | `app/`                      | **应用主体**：路由、页面、SSR 外壳、`/api` 资源路由、共享服务（`lib/`）         | 唯一的 UI + API 层                       |
 | `server/src/`               | 框架无关的服务端层：SQLite 客户端/迁移/备份、账号密码与会话安全、配置、CLI      | 不依赖 React Router，可被独立测试        |
 | `shared/`                   | 前后端共享的领域类型（仅类型，无运行时逻辑）                                    | 迁移后只剩 `types/domain.ts`             |
-| `tools/contract/`           | 契约工具与验收工具：夹具库（3 组织 / 8 账号）、384 条用例、录制、回放、SSR 冒烟 | `npm test` 的主要执行体                  |
+| `tools/contract/`           | 契约工具与验收工具：夹具库（3 组织 / 8 账号）、449 条用例、录制、回放、SSR 冒烟 | `npm test` 的主要执行体                  |
 | `test/`                     | 数据层测试（密码/账号/迁移/备份/自举）+ WebDAV 客户端 + 注册登录改密端到端      | 8 个测试文件                             |
 | `build/`                    | 生产构建产物（客户端 + SSR）                                                    | 构建生成，可安全删除                     |
 | `.react-router/`            | RR8 生成的类型（`+types/*`）                                                    | 构建生成，可安全删除                     |
@@ -133,7 +133,7 @@ React Router 会将浏览器 `Origin: https://192.168.3.251` 与它比较，不�
   服务端与页面共用同一份；普通成员被组织管理者指派后进度到 `100%` 自动进入待验收，自己发布并自己执行时可直接完成。
 - 组织里**最后一个 `manager`** 不能被停用、退出或降级；`admin` 不能把自己降级（只能本机 CLI 恢复）。
 
-## API 清单（67）
+## API 清单（68）
 
 构成：health/认证 8 + 组织与成员 16 + 业务域 43 + 销售跟单 7 = 74，全部由 `app/routes/api.*.ts`（59 个文件）承载。
 下表按域分组，括号内为该域端点数。
@@ -148,16 +148,17 @@ React Router 会将浏览器 `Origin: https://192.168.3.251` 与它比较，不�
 | GET  | `/api/ping`   | 存活探测，不需要登录     |
 | GET  | `/api/health` | 版本、运行时、数据库状态 |
 
-### 认证与访问（6）
+### 认证与访问（7）
 
-| 方法 | 路径                 | 说明                          |
-| ---- | -------------------- | ----------------------------- |
-| POST | `/api/auth/register` | 注册新账号（默认无组织）      |
-| POST | `/api/auth/login`    | 用户名密码登录，建会话 cookie |
-| POST | `/api/auth/logout`   | 撤销当前会话并清 cookie       |
-| GET  | `/api/auth/me`       | 当前用户                      |
-| POST | `/api/auth/password` | 修改自己的密码                |
-| GET  | `/api/access-info`   | 管理员可见：端口与访问地址    |
+| 方法 | 路径                 | 说明                                       |
+| ---- | -------------------- | ------------------------------------------ |
+| POST | `/api/auth/register` | 注册新账号（默认无组织）                   |
+| POST | `/api/auth/login`    | 用户名密码登录，建会话 cookie              |
+| POST | `/api/auth/logout`   | 撤销当前会话并清 cookie                    |
+| GET  | `/api/auth/me`       | 当前用户                                   |
+| POST | `/api/auth/password` | 修改自己的密码                             |
+| POST | `/api/session/org`   | 切换当前组织（写当前会话 `active_org_id`） |
+| GET  | `/api/access-info`   | 管理员可见：端口与访问地址                 |
 
 ### 组织（13）
 

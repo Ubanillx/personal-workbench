@@ -89,6 +89,10 @@ function tableExists(db: DatabaseSync, table: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table));
 }
 
+function columnExists(db: DatabaseSync, table: string, column: string): boolean {
+  return (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some((row) => row.name === column);
+}
+
 /** 某个写操作是否被数据库约束拒绝 */
 function rejects(db: DatabaseSync, sql: string, ...params: (string | number | null)[]): boolean {
   try {
@@ -186,6 +190,40 @@ async function main(): Promise<void> {
   record("organizations 已建立", tableExists(db, "organizations"));
   record("organization_join_requests 已建立", tableExists(db, "organization_join_requests"));
 
+  // ---------------------------------------------------------------- 多组织 P1 影子结构（033/034）
+  record(
+    "033/034 已记录",
+    applied.includes("033_organization_memberships") && applied.includes("034_order_team_org"),
+    applied.slice(-2).join(", "),
+  );
+  record("organization_memberships 已建立", tableExists(db, "organization_memberships"));
+  record("access_sessions 有 active_org_id", columnExists(db, "access_sessions", "active_org_id"));
+  record("order_team_members 有 org_id", columnExists(db, "order_team_members", "org_id"));
+
+  const membershipMismatch = (
+    db
+      .prepare(
+        `SELECT COUNT(*) AS n
+           FROM users u
+           LEFT JOIN organization_memberships m ON m.user_id = u.id AND m.org_id = u.org_id
+          WHERE u.org_id IS NOT NULL
+            AND (m.user_id IS NULL OR m.role <> CASE WHEN u.role = 'manager' THEN 'manager' ELSE 'member' END)`,
+      )
+      .get() as { n: number }
+  ).n;
+  record("成员关系与 users.org_id / role 一一对应", membershipMismatch === 0, `不一致 ${membershipMismatch} 行`);
+  const orphanMemberships = (
+    db
+      .prepare(
+        `SELECT COUNT(*) AS n
+           FROM organization_memberships m
+           LEFT JOIN users u ON u.id = m.user_id AND m.org_id = u.org_id
+          WHERE u.id IS NULL`,
+      )
+      .get() as { n: number }
+  ).n;
+  record("没有多余的成员关系", orphanMemberships === 0, `多余 ${orphanMemberships} 行`);
+
   const afterCounts = new Map<string, number>();
   for (const table of PRESERVED_TABLES) afterCounts.set(table, tableExists(db, table) ? count(db, table) : -1);
 
@@ -203,8 +241,8 @@ async function main(): Promise<void> {
     status: string;
     created_by: string;
   }>;
-  record("只有一个初始组织", org.length === 1, JSON.stringify(org));
-  record("初始组织 id/状态正确", org[0]?.id === "org-default" && org[0]?.status === "active", `${org[0]?.id} / ${org[0]?.status}`);
+  recordInitial("只有一个初始组织", org.length === 1, JSON.stringify(org));
+  recordInitial("初始组织 id/状态正确", org[0]?.id === "org-default" && org[0]?.status === "active", `${org[0]?.id} / ${org[0]?.status}`);
   recordInitial("初始组织 created_by 指向管理员", ownerRow !== undefined && org[0]?.created_by === ownerRow.id, `${org[0]?.created_by}`);
 
   // ---------------------------------------------------------------- 账号映射
@@ -222,7 +260,7 @@ async function main(): Promise<void> {
   }>;
   const roleCount = (role: string): number => users.filter((user) => user.role === role).length;
   record("账号数不变", users.length === (beforeCounts.get("users") ?? -1), String(users.length));
-  record(
+  recordInitial(
     "角色分布 1 管理员 / 1 组织管理者 / 其余普通用户",
     roleCount("admin") === 1 && roleCount("manager") === 1 && roleCount("member") === users.length - 2,
     `admin=${roleCount("admin")} manager=${roleCount("manager")} member=${roleCount("member")}`,
@@ -369,7 +407,7 @@ async function main(): Promise<void> {
     ),
   );
   record(
-    "同一用户不能有第二个待审批申请",
+    "同一用户在同一组织不能有第二个待审批申请（033 起按组织唯一）",
     rejects(
       db,
       "INSERT INTO organization_join_requests(id,kind,user_id,org_id,status,message,created_at,decided_at,decided_by,decision_note) VALUES(?,?,?,?,?,?,?,NULL,NULL,'')",

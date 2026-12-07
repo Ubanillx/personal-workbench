@@ -146,7 +146,7 @@ export async function loader({ request }: { request: Request }) {
 
   const requests = current ? listJoinRequests(user, { orgId: current.id }) : [];
   // 「添加成员」的候选：无组织、启用中、且不是管理员（管理员不隶属组织）
-  const candidates = current && current.status === "active" ? (listMemberCandidates() as unknown as MemberRow[]) : [];
+  const candidates = current && current.status === "active" ? (listMemberCandidates(current.id) as unknown as MemberRow[]) : [];
 
   return {
     me: { id: user.id, name: user.name, username: user.username, role: user.role, orgId: user.orgId },
@@ -212,11 +212,11 @@ export async function action({ request }: { request: Request }): Promise<ActionR
     case "toggle-member":
       return toActionResult(setMemberActive(user, memberId, active), active ? "成员已启用" : "成员已停用，其会话已失效");
     case "promote":
-      return toActionResult(setMemberRole(user, memberId, "manager"), "已设为组织管理者");
+      return toActionResult(setMemberRole(user, memberId, "manager", text("orgId") || undefined), "已设为组织管理者");
     case "demote":
-      return toActionResult(setMemberRole(user, memberId, "member"), "已降为普通用户");
+      return toActionResult(setMemberRole(user, memberId, "member", text("orgId") || undefined), "已降为普通用户");
     case "remove-member":
-      return toActionResult(removeMember(user, memberId), "已移出组织：该账号回到「未加入」状态");
+      return toActionResult(removeMember(user, memberId, text("orgId") || undefined), "已移出组织：该账号不再属于本组织");
     case "delete-account": {
       if (!isAdmin) return { error: "只有管理员可以删除账号" };
       return toActionResult(deleteAccount(user, memberId), "账号已删除");

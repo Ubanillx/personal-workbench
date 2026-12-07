@@ -12,15 +12,16 @@ export async function action({ request, params }: { request: Request; params: { 
   const auth = requireManager(request, appConfig().sessionCookieName);
   if (!auth.ok) return auth.response;
   const id = params.id;
+  const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+  const orgId = typeof body.orgId === "string" && body.orgId ? body.orgId : undefined;
 
   if (request.method === "DELETE") {
-    const result = removeMember(auth.user, id);
+    const result = removeMember(auth.user, id, orgId);
     return result.ok ? ok(result.data) : result.response;
   }
 
-  const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   if (body.role !== undefined) {
-    const result = setMemberRole(auth.user, id, body.role);
+    const result = setMemberRole(auth.user, id, body.role, orgId);
     return result.ok ? ok(result.data) : result.response;
   }
   if (typeof body.isActive !== "boolean") return fail("VALIDATION_ERROR", "isActive 必须是布尔值", 400);

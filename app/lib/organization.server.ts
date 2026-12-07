@@ -3,6 +3,14 @@ import type { JoinRequest, JoinRequestKind, Organization, UserRole } from "../..
 import { generatePassword, hashPassword, validatePassword } from "../../server/src/security/password";
 import { db, one, rows, run, now, type User } from "./db.server";
 import { fail } from "./http.server";
+import {
+  endMembership,
+  endOrganizationMemberships,
+  findActiveMembership,
+  listMemberships,
+  setMembershipRole,
+  upsertMembership,
+} from "./memberships.server";
 import { createNotification } from "./notifications.server";
 import type { Paged, Paging, SortSpec } from "./paging";
 import { likeTerm, orderOf, pageOf, type SortableColumns } from "./paging.server";
@@ -32,8 +40,9 @@ const ORG_COLUMNS = `id, name, description, status, created_by AS createdBy, cre
 const ORG_SOURCE = `FROM organizations`;
 const ORG_SELECT = `SELECT ${ORG_COLUMNS} ${ORG_SOURCE}`;
 
-/** 组织的成员数：列表页用它做「成员数」列与排序键（子查询一次算完，不再逐行 countMembers） */
-const MEMBER_COUNT_SQL = `(SELECT COUNT(*) FROM users m WHERE m.org_id = organizations.id) AS memberCount`;
+/** 组织的成员数：按未结束的成员关系计（多组织后不再以 users.org_id 为准） */
+const MEMBER_COUNT_SQL = `(SELECT COUNT(*) FROM organization_memberships m
+                            WHERE m.org_id = organizations.id AND m.ended_at IS NULL) AS memberCount`;
 /** 组织总览页专用：多带一列 memberCount。接口与单条查询的 `ORG_SELECT` 保持原样（契约冻结） */
 const ORG_PAGE_SELECT = `SELECT ${ORG_COLUMNS}, ${MEMBER_COUNT_SQL} ${ORG_SOURCE}`;
 
@@ -46,11 +55,21 @@ const REQUEST_SELECT = `SELECT r.id AS id, r.kind AS kind, r.user_id AS userId, 
                      LEFT JOIN organizations o ON o.id = r.org_id
                      LEFT JOIN users d ON d.id = r.decided_by`;
 
-const MEMBER_COLUMNS = `u.id AS id, u.username AS username, u.email AS email, u.name AS name, u.role AS role,
-                              u.org_id AS orgId, o.name AS orgName, u.is_active AS isActive,
-                              u.must_change_password AS mustChangePassword, u.created_at AS createdAt`;
-const MEMBER_SOURCE = `FROM users u
+/** 账号视图（账号总览 / 拉人候选 / 账号级操作）：一个账号一行，组织取旧 users.org_id（主组织） */
+const ACCOUNT_COLUMNS = `u.id AS id, u.username AS username, u.email AS email, u.name AS name, u.role AS role,
+                                u.org_id AS orgId, o.name AS orgName, u.is_active AS isActive,
+                                u.must_change_password AS mustChangePassword, u.created_at AS createdAt`;
+const ACCOUNT_SOURCE = `FROM users u
                     LEFT JOIN organizations o ON o.id = u.org_id`;
+const ACCOUNT_SELECT = `SELECT ${ACCOUNT_COLUMNS} ${ACCOUNT_SOURCE}`;
+
+/** 组织成员视图：一个账号在每个组织一行，角色取成员关系 */
+const MEMBER_COLUMNS = `u.id AS id, u.username AS username, u.email AS email, u.name AS name, m.role AS role,
+                              m.org_id AS orgId, o.name AS orgName, u.is_active AS isActive,
+                              u.must_change_password AS mustChangePassword, u.created_at AS createdAt`;
+const MEMBER_SOURCE = `FROM organization_memberships m
+                    JOIN users u ON u.id = m.user_id
+                    JOIN organizations o ON o.id = m.org_id`;
 const MEMBER_SELECT = `SELECT ${MEMBER_COLUMNS} ${MEMBER_SOURCE}`;
 
 function badRequest(message: string, code = "VALIDATION_ERROR"): OrgFailure {
@@ -126,7 +145,7 @@ export function findOrganization(orgId: string): Organization | null {
 }
 
 function countMembers(orgId: string): number {
-  const row = one<{ n: number }>(db(), "SELECT COUNT(*) AS n FROM users WHERE org_id=?", orgId);
+  const row = one<{ n: number }>(db(), "SELECT COUNT(*) AS n FROM organization_memberships WHERE org_id=? AND ended_at IS NULL", orgId);
   return row?.n ?? 0;
 }
 
@@ -187,7 +206,10 @@ export function archiveOrganization(user: User, orgId: string): OrgSuccess<Organ
   if (!org) return { ok: false, response: notFound() };
   if (org.status === "archived") return badRequest("组织已经处于解散状态", "ORG_ARCHIVED");
   const stamp = now();
-  run(db(), "UPDATE users SET org_id=NULL, role='member', updated_at=? WHERE org_id=?", stamp, orgId);
+  // 成员历史保留：只写 ended_at；旧的 users.org_id/role 退回其它组织或「未加入」
+  const legacyMembers = rows<{ id: string }>(db(), "SELECT id FROM users WHERE org_id=?", orgId);
+  endOrganizationMemberships(orgId);
+  for (const member of legacyMembers) syncLegacyPrimary(member.id);
   run(
     db(),
     "UPDATE organization_join_requests SET status='cancelled', decided_at=?, decided_by=?, decision_note=? WHERE org_id=? AND status='pending'",
@@ -214,11 +236,16 @@ export function restoreOrganization(user: User, orgId: string): OrgSuccess<Organ
 /* --------------------------------------------------------------- 成员 */
 
 export function listMembers(orgId: string): Record<string, unknown>[] {
-  return rows(db(), `${MEMBER_SELECT} WHERE u.org_id=? ORDER BY CASE u.role WHEN 'manager' THEN 0 ELSE 1 END, u.name`, orgId);
+  return rows(
+    db(),
+    `${MEMBER_SELECT} WHERE m.org_id=? AND m.ended_at IS NULL
+      ORDER BY CASE m.role WHEN 'manager' THEN 0 ELSE 1 END, u.name`,
+    orgId,
+  );
 }
 
 export function listAllAccounts(): Record<string, unknown>[] {
-  return rows(db(), `${MEMBER_SELECT} ORDER BY u.org_id IS NOT NULL, o.name, u.name`);
+  return rows(db(), `${ACCOUNT_SELECT} ORDER BY u.org_id IS NOT NULL, o.name, u.name`);
 }
 
 /** 负责人候选的展示字段（任务页与日历页的新建表单共用） */
@@ -277,14 +304,14 @@ export type AccountFilters = {
 };
 
 /**
- * 筛选条件 → WHERE。`orgId` 是成员列表的固定范围（本组织）；账号总览不传，
- * 改由 `scope` 表达「全部 / 未加入 / 某个组织」。
+ * 筛选条件 → WHERE。`orgId` 是成员列表的固定范围（本组织，按成员关系 `m`）；
+ * 账号总览不传 orgId，改由 `scope` 表达「全部 / 未加入 / 某个组织」，按旧字段 `u`。
  */
-function accountWhere(filters: AccountFilters, orgId?: string): { where: string; params: string[] } {
+function accountWhere(filters: AccountFilters, orgId: string | undefined, prefix: "u" | "m"): { where: string; params: string[] } {
   const clauses: string[] = [];
   const params: string[] = [];
   if (orgId) {
-    clauses.push("u.org_id=?");
+    clauses.push(`${prefix}.org_id=?`);
     params.push(orgId);
   } else if (filters.scope === "none") {
     // 「未加入任何组织」：`org_id IS NULL`——管理员也落在这一类里（与改动前的 `account.orgId === null` 一致）
@@ -300,7 +327,7 @@ function accountWhere(filters: AccountFilters, orgId?: string): { where: string;
     params.push(like, like, like);
   }
   if (filters.role === "admin" || filters.role === "manager" || filters.role === "member") {
-    clauses.push("u.role=?");
+    clauses.push(`${prefix}.role=?`);
     params.push(filters.role);
   }
   if (filters.state === "active") clauses.push("u.is_active=1");
@@ -312,7 +339,7 @@ function accountWhere(filters: AccountFilters, orgId?: string): { where: string;
 export const MEMBER_SORTABLE: SortableColumns = {
   name: { column: "u.name" },
   // 默认次序（组织管理者在前、其次姓名）不是某一列的排序，单独占一个 key
-  role: { by: "CASE u.role WHEN 'manager' THEN 0 ELSE 1 END {dir}, u.name" },
+  role: { by: "CASE m.role WHEN 'manager' THEN 0 ELSE 1 END {dir}, u.name" },
 };
 
 /** 默认排序：组织管理者在前、其次姓名（与改动前的 `ORDER BY CASE ... , u.name` 一致） */
@@ -320,7 +347,7 @@ export const DEFAULT_MEMBER_SORT: SortSpec = { key: "role", direction: "asc" };
 
 /** 成员列表的一页（本组织成员 + 服务端筛选/排序/分页） */
 export function membersPage(orgId: string, filters: AccountFilters, paging: Paging, sort: SortSpec): Paged<Record<string, unknown>> {
-  const { where, params } = accountWhere(filters, orgId);
+  const { where, params } = accountWhere(filters, orgId, "m");
   return pageOf<Record<string, unknown>>({
     database: db(),
     select: MEMBER_SELECT,
@@ -347,11 +374,11 @@ export const DEFAULT_ACCOUNT_SORT: SortSpec = { key: "orgName", direction: "asc"
 
 /** 账号总览的一页（全局账号 + 服务端筛选/排序/分页） */
 export function accountsPage(filters: AccountFilters, paging: Paging, sort: SortSpec): Paged<Record<string, unknown>> {
-  const { where, params } = accountWhere(filters);
+  const { where, params } = accountWhere(filters, undefined, "u");
   return pageOf<Record<string, unknown>>({
     database: db(),
-    select: MEMBER_SELECT,
-    source: MEMBER_SOURCE,
+    select: ACCOUNT_SELECT,
+    source: ACCOUNT_SOURCE,
     where,
     params,
     paging,
@@ -376,23 +403,102 @@ export function accountCounts(): { total: number; unassigned: number } {
   return { total: Number(row?.total ?? 0), unassigned: Number(row?.unassigned ?? 0) };
 }
 
-/** 「添加成员」的候选：无组织、启用中、且不是管理员（管理员不隶属组织） */
-export function listMemberCandidates(): Record<string, unknown>[] {
-  return rows(db(), `${MEMBER_SELECT} WHERE u.org_id IS NULL AND u.role<>'admin' AND u.is_active=1 ORDER BY u.name`);
+/** 「添加成员」的候选：尚未加入本组织、启用中、且不是管理员（管理员不隶属组织） */
+export function listMemberCandidates(orgId: string): Record<string, unknown>[] {
+  return rows(
+    db(),
+    `${ACCOUNT_SELECT}
+      WHERE u.role<>'admin' AND u.is_active=1
+        AND (u.org_id IS NULL OR u.org_id<>?)
+        AND NOT EXISTS (
+          SELECT 1 FROM organization_memberships mm
+           WHERE mm.user_id=u.id AND mm.org_id=? AND mm.ended_at IS NULL
+        )
+      ORDER BY u.name`,
+    orgId,
+    orgId,
+  );
 }
 
-/** 本组织可用 manager 数量（用于「最后一名管理者」保护） */
+/** 本组织可用 manager 数量（按未结束的成员关系计，用于「最后一名管理者」保护） */
 function managerCount(orgId: string): number {
-  const row = one<{ n: number }>(db(), "SELECT COUNT(*) AS n FROM users WHERE org_id=? AND role='manager' AND is_active=1", orgId);
+  const row = one<{ n: number }>(
+    db(),
+    `SELECT COUNT(*) AS n
+       FROM organization_memberships m
+       JOIN users u ON u.id = m.user_id
+      WHERE m.org_id=? AND m.role='manager' AND m.ended_at IS NULL AND u.is_active=1`,
+    orgId,
+  );
   return row?.n ?? 0;
 }
 
+/**
+ * 把旧 `users.org_id / role` 同步为「最早的有效成员关系」（主组织）。
+ * 多组织下这两个字段只用于尚未切换的旧查询与账号总览；成员关系才是真相。
+ */
+function syncLegacyPrimary(userId: string): void {
+  const first = one<{ orgId: string; role: string }>(
+    db(),
+    `SELECT m.org_id AS orgId, m.role AS role
+       FROM organization_memberships m
+       JOIN organizations o ON o.id = m.org_id
+      WHERE m.user_id=? AND m.ended_at IS NULL AND o.status='active'
+      ORDER BY m.joined_at, m.org_id
+      LIMIT 1`,
+    userId,
+  );
+  run(
+    db(),
+    "UPDATE users SET org_id=?, role=?, updated_at=? WHERE id=?",
+    first?.orgId ?? null,
+    first?.role === "manager" ? "manager" : "member",
+    now(),
+    userId,
+  );
+}
+
+/**
+ * 解析要操作的「成员关系所在组织」：
+ * - 管理员：显式 orgId 优先；未给时只能在目标仅有一个有效组织时推断，多个则要求指定；
+ * - 管理者：只能是自己的组织，且目标必须是该组织的有效成员，否则 404。
+ */
+function resolveMemberOrg(user: User, memberId: string, orgIdInput: string | undefined): { ok: true; orgId: string } | OrgFailure {
+  const memberships = listMemberships(memberId).filter((row) => row.endedAt === null && row.orgStatus === "active");
+  if (user.role === "admin") {
+    if (orgIdInput) {
+      const hit = memberships.find((row) => row.orgId === orgIdInput);
+      return hit ? { ok: true, orgId: hit.orgId } : { ok: false, response: notFound() };
+    }
+    const only = memberships[0];
+    if (!only) return { ok: false, response: notFound() };
+    if (memberships.length > 1) return badRequest("该账号属于多个组织，请指定组织", "ORG_REQUIRED");
+    return { ok: true, orgId: only.orgId };
+  }
+  if (user.role !== "manager" || !user.orgId) return { ok: false, response: notFound() };
+  if (orgIdInput && orgIdInput !== user.orgId) return { ok: false, response: notFound() };
+  const hit = memberships.find((row) => row.orgId === user.orgId);
+  return hit ? { ok: true, orgId: user.orgId } : { ok: false, response: notFound() };
+}
+
+/**
+ * 停用/启用是**账号级**操作：停用后所有组织都无法登录。
+ * 组织管理者只能停用「仅属于本组织」的账号；账号还属于其它组织时交给管理员处理。
+ */
 export function setMemberActive(user: User, memberId: string, active: boolean): OrgSuccess<Record<string, unknown>> | OrgFailure {
-  const member = one<Record<string, unknown>>(db(), `${MEMBER_SELECT} WHERE u.id=?`, memberId);
+  const member = one<Record<string, unknown>>(db(), `${ACCOUNT_SELECT} WHERE u.id=?`, memberId);
   if (!member) return { ok: false, response: notFound() };
-  if (!checkManageTarget(user, member)) return { ok: false, response: notFound() };
-  if (!active && String(member.role) === "manager" && managerCount(String(member.orgId)) <= 1) {
-    return badRequest("这是本组织最后一名组织管理者，请先指定继任者", "LAST_MANAGER");
+  const memberships = listMemberships(memberId).filter((row) => row.endedAt === null && row.orgStatus === "active");
+  if (user.role !== "admin") {
+    if (user.role !== "manager" || !user.orgId) return { ok: false, response: notFound() };
+    if (!memberships.some((row) => row.orgId === user.orgId)) return { ok: false, response: notFound() };
+    if (memberships.some((row) => row.orgId !== user.orgId)) {
+      return forbidden("该账号还属于其他组织，请让管理员停用");
+    }
+  }
+  if (!active) {
+    const soleManagerOrg = memberships.some((row) => row.role === "manager" && managerCount(row.orgId) <= 1);
+    if (soleManagerOrg) return badRequest("这是本组织最后一名组织管理者，请先指定继任者", "LAST_MANAGER");
   }
   run(db(), "UPDATE users SET is_active=?, updated_at=? WHERE id=?", active ? 1 : 0, now(), memberId);
   if (!active) {
@@ -402,17 +508,26 @@ export function setMemberActive(user: User, memberId: string, active: boolean): 
   return { ok: true, data: { id: memberId, isActive: active } };
 }
 
-export function setMemberRole(user: User, memberId: string, role: unknown): OrgSuccess<Record<string, unknown>> | OrgFailure {
+export function setMemberRole(
+  user: User,
+  memberId: string,
+  role: unknown,
+  orgIdInput?: string,
+): OrgSuccess<Record<string, unknown>> | OrgFailure {
   if (role !== "manager" && role !== "member") return badRequest("角色只能是 manager 或 member");
-  const member = one<Record<string, unknown>>(db(), `${MEMBER_SELECT} WHERE u.id=?`, memberId);
+  const member = one<Record<string, unknown>>(db(), `${ACCOUNT_SELECT} WHERE u.id=?`, memberId);
   if (!member) return { ok: false, response: notFound() };
-  if (!checkManageTarget(user, member)) return { ok: false, response: notFound() };
   if (memberId === user.id) return forbidden("不能修改自己的角色");
   if (String(member.role) === "admin") return forbidden("不能修改管理员的角色");
-  if (role === "member" && String(member.role) === "manager" && managerCount(String(member.orgId)) <= 1) {
+  const target = resolveMemberOrg(user, memberId, orgIdInput);
+  if (!target.ok) return target;
+  const membership = findActiveMembership(memberId, target.orgId);
+  if (!membership) return { ok: false, response: notFound() };
+  if (role === "member" && membership.role === "manager" && managerCount(target.orgId) <= 1) {
     return badRequest("这是本组织最后一名组织管理者，请先指定继任者", "LAST_MANAGER");
   }
-  run(db(), "UPDATE users SET role=?, updated_at=? WHERE id=?", role, now(), memberId);
+  setMembershipRole(memberId, target.orgId, role);
+  syncLegacyPrimary(memberId);
   return { ok: true, data: { id: memberId, role } };
 }
 
@@ -447,20 +562,21 @@ export async function resetUserPassword(
   return { ok: true, data: { id: target.id, username: target.username, password: generated ? password : null } };
 }
 
-/** 移出组织：退回「未加入」，并记一条已批准的 leave 台账 */ export function removeMember(
-  user: User,
-  memberId: string,
-): OrgSuccess<Record<string, unknown>> | OrgFailure {
-  const member = one<Record<string, unknown>>(db(), `${MEMBER_SELECT} WHERE u.id=?`, memberId);
+/** 移出组织：只结束该组织的成员关系，其它组织身份不受影响，并记一条已批准的 leave 台账 */
+export function removeMember(user: User, memberId: string, orgIdInput?: string): OrgSuccess<Record<string, unknown>> | OrgFailure {
+  const member = one<Record<string, unknown>>(db(), `${ACCOUNT_SELECT} WHERE u.id=?`, memberId);
   if (!member) return { ok: false, response: notFound() };
-  if (!checkManageTarget(user, member)) return { ok: false, response: notFound() };
-  const orgId = member.orgId === null || member.orgId === undefined ? null : String(member.orgId);
-  if (!orgId) return badRequest("该账号当前不属于任何组织");
-  if (String(member.role) === "manager" && managerCount(orgId) <= 1) {
+  const target = resolveMemberOrg(user, memberId, orgIdInput);
+  if (!target.ok) return target;
+  const orgId = target.orgId;
+  const membership = findActiveMembership(memberId, orgId);
+  if (!membership) return badRequest("该账号当前不属于该组织", "NOT_IN_ORG");
+  if (membership.role === "manager" && managerCount(orgId) <= 1) {
     return badRequest("这是本组织最后一名组织管理者，请先指定继任者", "LAST_MANAGER");
   }
   const stamp = now();
-  run(db(), "UPDATE users SET org_id=NULL, role='member', updated_at=? WHERE id=?", stamp, memberId);
+  endMembership(memberId, orgId);
+  syncLegacyPrimary(memberId);
   run(
     db(),
     "INSERT INTO organization_join_requests(id,kind,user_id,org_id,status,message,created_at,decided_at,decided_by,decision_note) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -533,25 +649,19 @@ export function deleteAccount(user: User, accountId: string): OrgSuccess<{ id: s
   return { ok: true, data: { id: accountId } };
 }
 
-/** 目标成员是否归当前管理者管：admin 管所有人；manager 只管本组织成员 */
-function checkManageTarget(user: User, member: Record<string, unknown>): boolean {
-  if (user.role === "admin") return true;
-  if (user.role !== "manager") return false;
-  return member.orgId !== null && member.orgId !== undefined && String(member.orgId) === user.orgId;
-}
-
-/** 直接把一个尚无组织的账号拉进本组织（D-31），记一条已批准的 invite 台账并发通知 */
+/** 直接把一个尚未加入本组织的账号拉进来（可多组织），记一条已批准的 invite 台账并发通知 */
 export function inviteMember(user: User, orgId: string, accountId: string): OrgSuccess<Record<string, unknown>> | OrgFailure {
   const org = findOrganization(orgId);
   if (!org) return { ok: false, response: notFound() };
   if (org.status !== "active") return badRequest("组织已解散，不能加入新成员", "ORG_ARCHIVED");
-  const account = one<Record<string, unknown>>(db(), `${MEMBER_SELECT} WHERE u.id=?`, accountId);
+  const account = one<Record<string, unknown>>(db(), `${ACCOUNT_SELECT} WHERE u.id=?`, accountId);
   if (!account) return { ok: false, response: notFound() };
-  if (account.orgId !== null && account.orgId !== undefined) return badRequest("该账号已经属于某个组织", "ALREADY_IN_ORG");
   if (String(account.role) === "admin") return badRequest("管理员不隶属组织", "ADMIN_NO_ORG");
   if (Number(account.isActive) !== 1) return badRequest("该账号已被停用", "ACCOUNT_DISABLED");
+  if (findActiveMembership(accountId, orgId)) return badRequest("该账号已经在本组织中", "ALREADY_IN_ORG");
   const stamp = now();
-  run(db(), "UPDATE users SET org_id=?, updated_at=? WHERE id=?", orgId, stamp, accountId);
+  upsertMembership(accountId, orgId, "member", user.id);
+  syncLegacyPrimary(accountId);
   run(
     db(),
     "INSERT INTO organization_join_requests(id,kind,user_id,org_id,status,message,created_at,decided_at,decided_by,decision_note) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -678,17 +788,17 @@ export function decideJoinRequest(user: User, requestId: string, approve: boolea
   const stamp = now();
   if (approve) {
     if (request.kind === "join") {
-      const account = one<{ orgId: string | null; isActive: number }>(
-        db(),
-        "SELECT org_id AS orgId, is_active AS isActive FROM users WHERE id=?",
-        request.userId,
-      );
+      const account = one<{ isActive: number }>(db(), "SELECT is_active AS isActive FROM users WHERE id=?", request.userId);
       if (!account) return { ok: false, response: notFound() };
-      if (account.orgId) return badRequest("该账号已经属于某个组织", "ALREADY_IN_ORG");
       if (account.isActive !== 1) return badRequest("该账号已被停用", "ACCOUNT_DISABLED");
-      run(db(), "UPDATE users SET org_id=?, updated_at=? WHERE id=?", request.orgId, stamp, request.userId);
+      if (findActiveMembership(request.userId, request.orgId)) {
+        return badRequest("该账号已经在本组织中", "ALREADY_IN_ORG");
+      }
+      upsertMembership(request.userId, request.orgId, "member", user.id);
+      syncLegacyPrimary(request.userId);
     } else if (request.kind === "leave") {
-      run(db(), "UPDATE users SET org_id=NULL, role='member', updated_at=? WHERE id=?", stamp, request.userId);
+      endMembership(request.userId, request.orgId);
+      syncLegacyPrimary(request.userId);
     }
   }
   run(
@@ -701,16 +811,7 @@ export function decideJoinRequest(user: User, requestId: string, approve: boolea
     requestId,
   );
 
-  // 入组通过后自动把该用户其他待审批申请作废（一人只能进一个组织）
   if (approve && request.kind === "join") {
-    run(
-      db(),
-      "UPDATE organization_join_requests SET status='cancelled', decided_at=?, decision_note=? WHERE user_id=? AND status='pending' AND id<>?",
-      stamp,
-      "已加入其他组织",
-      request.userId,
-      requestId,
-    );
     notify(
       request.userId,
       user.id,
@@ -734,7 +835,14 @@ function notify(recipientId: string, actorId: string, orgId: string, eventType: 
 }
 
 function notifyOrgMembers(orgId: string, actorId: string, eventType: string, title: string, message: string): void {
-  for (const member of rows<{ id: string }>(db(), "SELECT id FROM users WHERE org_id=?", orgId)) {
+  for (const member of rows<{ id: string }>(
+    db(),
+    `SELECT u.id AS id
+       FROM organization_memberships m
+       JOIN users u ON u.id = m.user_id
+      WHERE m.org_id=? AND m.ended_at IS NULL`,
+    orgId,
+  )) {
     notify(member.id, actorId, orgId, eventType, title, message);
   }
 }

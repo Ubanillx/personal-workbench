@@ -1,9 +1,9 @@
 {
   "meta": {
-    "generatedAt": "2026-12-01T03:03:51.366Z",
+    "generatedAt": "2026-12-04T10:02:02.888Z",
     "entry": "npm run serve",
     "node": "22.22.2",
-    "caseCount": 436
+    "caseCount": 449
   },
   "responses": [
     {
@@ -3677,13 +3677,13 @@
       }
     },
     {
-      "name": "org.invite.managerA.already-in-org",
+      "name": "org.invite.managerA.admin-target",
       "role": "managerA",
       "request": {
         "method": "POST",
         "path": "/api/organizations/org-alpha/invite",
         "body": {
-          "userId": "user-member-b"
+          "userId": "user-admin"
         }
       },
       "status": 400,
@@ -3702,8 +3702,8 @@
       "body": {
         "ok": false,
         "error": {
-          "code": "ALREADY_IN_ORG",
-          "message": "该账号已经属于某个组织"
+          "code": "ADMIN_NO_ORG",
+          "message": "管理员不隶属组织"
         }
       }
     },
@@ -19423,6 +19423,404 @@
           "createdAt": "<ts>",
           "updatedAt": "<ts>",
           "archivedAt": null
+        }
+      }
+    },
+    {
+      "name": "org.invite.admin.multi-org",
+      "role": "admin",
+      "request": {
+        "method": "POST",
+        "path": "/api/organizations/org-beta/invite",
+        "body": {
+          "userId": "user-member-a"
+        }
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "id": "user-member-a",
+          "orgId": "org-beta"
+        }
+      }
+    },
+    {
+      "name": "org.members.list.admin.multi-org",
+      "role": "admin",
+      "request": {
+        "method": "GET",
+        "path": "/api/organizations/org-beta/members"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": [
+          {
+            "id": "user-member-a",
+            "username": "member-a",
+            "email": "member-a@local.invalid",
+            "name": "阿尔法成员甲",
+            "role": "member",
+            "orgId": "org-beta",
+            "orgName": "贝塔组",
+            "isActive": 1,
+            "mustChangePassword": 0,
+            "createdAt": "<ts>"
+          }
+        ]
+      }
+    },
+    {
+      "name": "org.members.delete.admin.multi-org.no-org",
+      "role": "admin",
+      "request": {
+        "method": "DELETE",
+        "path": "/api/members/user-member-a"
+      },
+      "status": 400,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "ORG_REQUIRED",
+          "message": "该账号属于多个组织，请指定组织"
+        }
+      }
+    },
+    {
+      "name": "org.members.delete.admin.multi-org.with-org",
+      "role": "admin",
+      "request": {
+        "method": "DELETE",
+        "path": "/api/members/user-member-a",
+        "body": {
+          "orgId": "org-beta"
+        }
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "id": "user-member-a",
+          "orgId": null
+        }
+      }
+    },
+    {
+      "name": "org.members.list.admin.after-multi-org-remove",
+      "role": "admin",
+      "request": {
+        "method": "GET",
+        "path": "/api/organizations/org-beta/members"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": []
+      }
+    },
+    {
+      "name": "session.org.anon",
+      "role": "anon",
+      "request": {
+        "method": "POST",
+        "path": "/api/session/org",
+        "body": {
+          "orgId": "org-alpha"
+        }
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "session.org.memberA.cross-org",
+      "role": "memberA",
+      "request": {
+        "method": "POST",
+        "path": "/api/session/org",
+        "body": {
+          "orgId": "org-beta"
+        }
+      },
+      "status": 404,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "NOT_FOUND",
+          "message": "未找到该资源"
+        }
+      }
+    },
+    {
+      "name": "session.org.memberA.missing-org",
+      "role": "memberA",
+      "request": {
+        "method": "POST",
+        "path": "/api/session/org",
+        "body": {
+          "orgId": "no-such-org"
+        }
+      },
+      "status": 404,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "NOT_FOUND",
+          "message": "未找到该资源"
+        }
+      }
+    },
+    {
+      "name": "session.org.memberA.null",
+      "role": "memberA",
+      "request": {
+        "method": "POST",
+        "path": "/api/session/org",
+        "body": {
+          "orgId": null
+        }
+      },
+      "status": 400,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION_ERROR",
+          "message": "请选择要切换的组织"
+        }
+      }
+    },
+    {
+      "name": "session.org.memberA.own",
+      "role": "memberA",
+      "request": {
+        "method": "POST",
+        "path": "/api/session/org",
+        "body": {
+          "orgId": "org-alpha"
+        }
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "activeOrgId": "org-alpha"
+        }
+      }
+    },
+    {
+      "name": "session.org.managerA.own",
+      "role": "managerA",
+      "request": {
+        "method": "POST",
+        "path": "/api/session/org",
+        "body": {
+          "orgId": "org-alpha"
+        }
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "activeOrgId": "org-alpha"
+        }
+      }
+    },
+    {
+      "name": "session.org.admin.scoped",
+      "role": "admin",
+      "request": {
+        "method": "POST",
+        "path": "/api/session/org",
+        "body": {
+          "orgId": "org-beta"
+        }
+      },
+      "status": 400,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "ADMIN_ALL_ORGS",
+          "message": "管理员当前固定查看全部组织，暂不支持切换到单个组织"
+        }
+      }
+    },
+    {
+      "name": "session.org.admin.all",
+      "role": "admin",
+      "request": {
+        "method": "POST",
+        "path": "/api/session/org",
+        "body": {
+          "orgId": null
+        }
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "activeOrgId": null
         }
       }
     },

@@ -4,6 +4,20 @@
 
 > 维护规则：**任何改动完成时，先更新对应文档，再算这项改动完成。** 只改代码不改文档 = 未完成。
 
+## 最近门禁验证（2026-12-04，多组织 P1–P3）
+
+多组织 P1（迁移 `033_organization_memberships` / `034_order_team_org` 影子结构）在正式库副本上通过
+`npm run db:rehearse`：**41 项核对 0 失败**（源库已应用 009/010，9 项「迁移后初始态」断言按既有口径跳过）。
+新增 `test/db/membership-migration.test.ts` 覆盖成员关系回填、`active_org_id`、申请唯一索引放宽和跟单组组织维度。
+
+本次同时通过：`npm run lint`（218 文件，0 warning / 0 error）、`npm run typecheck`、`npm test`
+（数据层 42 + WebDAV 13 + API 契约 449 + 认证 26 + SSR 冒烟 205，全部通过）、`npm run build`、
+`npx antd lint app`（170 文件 No issues found）、`npx prettier --check . --end-of-line auto`。
+P2/P3 已实现：会话按成员表解析当前组织与角色，`POST /api/session/org`，顶部组织切换器；组织成员列表、角色、
+邀请与移出改为按成员关系计算，管理员/组织管理者可把已在其它组织的账号拉进本组织（一人可多组织），
+管理者的跨组织操作仍 404。自助多组织申请、账号总览组织标签与管理员的按组织查看仍待做。
+详见 [MULTI_ORG_MEMBERSHIP.md](./MULTI_ORG_MEMBERSHIP.md)。
+
 ## 最近门禁验证（2026-11-05）
 
 Jenkins 在提交 `20bfb7a` 的静态检查阶段因 `ACCOUNTS_AND_ORGS.md` 和 `ARCHITECTURE.md` 的 Markdown 权限表存在格式漂移退出，尚未执行构建、打包和远端部署。本地使用锁文件中的 Prettier 3.9.6 复现后，按现有配置格式化这 2 个文件，`format:check` 恢复通过。
@@ -20,7 +34,7 @@ Jenkins 在提交 `20bfb7a` 的静态检查阶段因 `ACCOUNTS_AND_ORGS.md` 和 
 | 运行时要求   | Node.js >= 22.9.0（本机实测 24.9.0 / npm 11.17.0）                                                                                                                                                                                                                   |
 | 架构         | **单进程 React Router 8 framework mode（SSR 页面 + `/api/*` 资源路由）+ SQLite**；Electron 与 Fastify 均已归档                                                                                                                                                       |
 | 正式数据库   | `data/workbench.sqlite`（19 张活表，14 个迁移 001–014）                                                                                                                                                                                                              |
-| API 面       | 67 个端点（health 2 + 认证/访问 6 + 组织 13 + 成员 3 + 概览与任务 15 + 通知与验收 4 + 待办/随手记 8 + 文件 5 + 企微导入 2 + WebDAV 2 + 周报 7），由 54 个 `app/routes/api.*.ts` 承载                                                                                 |
+| API 面       | 68 个端点（health 2 + 认证/访问 7 + 组织 13 + 成员 3 + 概览与任务 15 + 通知与验收 4 + 待办/随手记 8 + 文件 5 + 企微导入 2 + WebDAV 2 + 周报 7），由 55 个 `app/routes/api.*.ts` 承载                                                                                 |
 | 应用代码量   | `app/` 116 文件 / 14,548 行（86 个 `.ts` + 30 个 `.tsx`；含 12 个页面路由、54 个 API 路由、21 个 `lib/*.server.ts`）                                                                                                                                                 |
 | 服务端代码量 | `server/src` 19 文件 / 1,981 行（框架无关的 db / security / config / cli / webdav）                                                                                                                                                                                  |
 | 工具与测试   | `tools/` 11 文件 3,775 行；`test/` 9 文件 1,342 行；`shared/` 仅剩 `types/domain.ts`                                                                                                                                                                                 |
@@ -52,7 +66,7 @@ Jenkins 在提交 `20bfb7a` 的静态检查阶段因 `ACCOUNTS_AND_ORGS.md` 和 
 | 类型检查         | `npm run typecheck`                                                      | server + tools + app + test 四个 tsconfig                                                                                                     |
 | Lint             | `npm run lint` / `npm run lint:fix`                                      | oxlint，门禁 0 warning / 0 error                                                                                                              |
 | 格式化           | `npm run format` / `npm run format:check`                                | Prettier，全量或只检查漂移                                                                                                                    |
-| 契约快照录制     | `npm run contract:capture`                                               | 黑盒跑 378 条用例，写入 `test/contract/golden/`（**先 `npm run build`**；自动拉起假 WebDAV）                                                  |
+| 契约快照录制     | `npm run contract:capture`                                               | 黑盒跑 449 条用例，写入 `test/contract/golden/`（**先 `npm run build`**；自动拉起假 WebDAV）                                                  |
 | 契约回放比对     | `npm run contract:compare`                                               | 默认自己拉起 `npm run serve` + 夹具库 + 假 WebDAV，逐条比对                                                                                   |
 | antd 用法检查    | `npx antd lint app`                                                      | **提交前必跑**：废弃用法 / a11y / 性能                                                                                                        |
 | antd API 查询    | `npx antd info` / `demo` / `doc <组件>`                                  | 写 antd 代码前先查，禁止凭记忆写 v6 API                                                                                                       |
@@ -77,21 +91,22 @@ Nginx 终止 TLS 后，`react-router-serve` 会将页面 action 的请求 URL �
 
 ## 文档索引
 
-| 文件                            | 内容                                                                       | 什么时候看 / 改                                |
-| ------------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------- |
-| `README.md`（本文）             | 状态快照、命令速查、维护约定                                               | 每次交付后更新「当前状态快照」                 |
-| `TODO.md`                       | 待办清单（P0–P3 + 验收标准）                                               | 开工前挑一项；完成后勾掉并写明日期             |
-| `PLAN.md`                       | 路线选择、里程碑、决策记录、风险                                           | 改方向、做取舍时                               |
-| `TECH_DEBT.md`                  | 技术债登记 + 旧 BUG_LIST 复核结论                                          | 还债时；每季度体检时                           |
-| `ARCHITECTURE.md`               | 目录架构、模块职责、请求链路、67 端点                                      | 改代码结构、加接口时                           |
-| `DATA_MODEL.md`                 | 19 张表、状态机、迁移机制、备份恢复                                        | 动数据库、动迁移时                             |
-| `CODE_STYLE.md`                 | TS 约束、oxlint 规则、Prettier、抑制规范                                   | 写代码前；加规则、遇误报时                     |
-| `FULLSTACK_MIGRATION.md`        | 全栈迁移（React Router 8）阶段、决策、回退                                 | 迁移期间的主线文档；每阶段结束都要更新         |
-| `ACCOUNTS_AND_ORGS.md`          | 账号密码 + 多组织改造（D-18…D-42）、权限矩阵、A–E 阶段                     | 改造主线文档（已收尾）；改认证/权限/组织前必读 |
-| `WEBDAV.md`                     | 「重要文件」的 WebDAV 接入：配置、结构、边界、取舍                         | 动远端文件/上传链路前必读（D-41）              |
-| `REPORTS_WEBDAV.md`             | 周报/总结正文改存 WebDAV：冻结点、命名、配置、迁移、回滚                   | **已实现（D-46）**；改周报提交/存储/下载前必读 |
-| `../../deploy/README-DEPLOY.md` | 部署与 CI/CD：目标机布局、Jenkins 配置、首次接入、回滚边界、排障、安全清单 | 上线、改部署脚本、出事回滚前必读               |
-| `../../Jenkinsfile`             | 流水线本身（构建/测试/打包/发布/回滚参数）                                 | 改流水线阶段或目标机时                         |
+| 文件                            | 内容                                                                       | 什么时候看 / 改                                           |
+| ------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `README.md`（本文）             | 状态快照、命令速查、维护约定                                               | 每次交付后更新「当前状态快照」                            |
+| `TODO.md`                       | 待办清单（P0–P3 + 验收标准）                                               | 开工前挑一项；完成后勾掉并写明日期                        |
+| `PLAN.md`                       | 路线选择、里程碑、决策记录、风险                                           | 改方向、做取舍时                                          |
+| `TECH_DEBT.md`                  | 技术债登记 + 旧 BUG_LIST 复核结论                                          | 还债时；每季度体检时                                      |
+| `ARCHITECTURE.md`               | 目录架构、模块职责、请求链路、68 端点                                      | 改代码结构、加接口时                                      |
+| `DATA_MODEL.md`                 | 19 张表、状态机、迁移机制、备份恢复                                        | 动数据库、动迁移时                                        |
+| `CODE_STYLE.md`                 | TS 约束、oxlint 规则、Prettier、抑制规范                                   | 写代码前；加规则、遇误报时                                |
+| `FULLSTACK_MIGRATION.md`        | 全栈迁移（React Router 8）阶段、决策、回退                                 | 迁移期间的主线文档；每阶段结束都要更新                    |
+| `ACCOUNTS_AND_ORGS.md`          | 账号密码 + 多组织改造（D-18…D-42）、权限矩阵、A–E 阶段                     | 改造主线文档（已收尾）；改认证/权限/组织前必读            |
+| `MULTI_ORG_MEMBERSHIP.md`       | 一人多组织：成员关系表、每组织角色、当前组织切换（**P1/P2 已实现**）       | 实现多组织归属前必读；实现时同步回写 ACCOUNTS_AND_ORGS.md |
+| `WEBDAV.md`                     | 「重要文件」的 WebDAV 接入：配置、结构、边界、取舍                         | 动远端文件/上传链路前必读（D-41）                         |
+| `REPORTS_WEBDAV.md`             | 周报/总结正文改存 WebDAV：冻结点、命名、配置、迁移、回滚                   | **已实现（D-46）**；改周报提交/存储/下载前必读            |
+| `../../deploy/README-DEPLOY.md` | 部署与 CI/CD：目标机布局、Jenkins 配置、首次接入、回滚边界、排障、安全清单 | 上线、改部署脚本、出事回滚前必读                          |
+| `../../Jenkinsfile`             | 流水线本身（构建/测试/打包/发布/回滚参数）                                 | 改流水线阶段或目标机时                                    |
 
 ## 给 AI Agent 的阅读顺序
 
@@ -103,7 +118,7 @@ Nginx 终止 TLS 后，`react-router-serve` 会将页面 action 的请求 URL �
 - **改 API**：同步更新 `ARCHITECTURE.md` 的端点清单，并在 `tools/contract/cases.ts` 补对应用例、重新 `contract:capture` 录制 golden。
 - **改配置/命令**：同步更新本文「命令速查」与根 `README.md`。
 - **交付前四件套**：`npm run lint`（0 warning / 0 error）、`npm run typecheck`、`npm test`（562 项全绿）、`npm run build` 全绿，另跑 `npm run format:check` 与 `npx antd lint app`，并把结果写回本文状态快照。
-- **契约门禁（长期有效）**：任何改动端点或数据层的提交，都必须让 `npm run contract:compare` 保持 **378** 条 100% 一致；不一致时不允许提交，除非是**有意**的行为变更并同步重新 capture。
+- **契约门禁（长期有效）**：任何改动端点或数据层的提交，都必须让 `npm run contract:compare` 保持 **449** 条 100% 一致；不一致时不允许提交，除非是**有意**的行为变更并同步重新 capture。
 - **改端点行为时**：先改代码 → 跑 `contract:compare` 看差异 → 确认是预期变更后 `contract:capture` 重新录制 → 在提交信息里说明行为变更点。
 - **周报正文只写 NAS（D-46）**：改周报的提交 / 存储 / 下载前先读 `REPORTS_WEBDAV.md`；契约与 SSR 冒烟的「远端」是
   `tools/webdav/fake-server.ts`（由 `contract:*` 与 `smoke:ui` 自动拉起并通过 `WEBDAV_URL` 注入），**不要**为了跑通用例给夹具开本地落盘后门。

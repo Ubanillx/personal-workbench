@@ -260,9 +260,14 @@ function activeRecipients(database: Db, ids: Array<string | null>): string[] {
 function recipientsFor(database: Db, order: PushOrder, assigneeId: string | null, managers: Map<string, string[]>): string[] {
   let orgManagers = managers.get(order.orgId);
   if (!orgManagers) {
-    orgManagers = rows<{ id: string }>(database, "SELECT id FROM users WHERE org_id=? AND role='manager' AND is_active=1", order.orgId).map(
-      (row) => String(row.id),
-    );
+    orgManagers = rows<{ id: string }>(
+      database,
+      `SELECT u.id AS id
+         FROM organization_memberships m
+         JOIN users u ON u.id = m.user_id
+        WHERE m.org_id=? AND m.role='manager' AND m.ended_at IS NULL AND u.is_active=1`,
+      order.orgId,
+    ).map((row) => String(row.id));
     managers.set(order.orgId, orgManagers);
   }
   const granted = rows<{ id: string }>(
