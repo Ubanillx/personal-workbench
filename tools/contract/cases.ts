@@ -344,11 +344,11 @@ export const CASES: ContractCase[] = [
     body: { userId: IDS.userNoOrg },
   },
   {
-    name: "org.invite.managerA.already-in-org",
+    name: "org.invite.managerA.admin-target",
     role: "managerA",
     method: "POST",
     path: "/api/organizations/{{orgAlpha}}/invite",
-    body: { userId: IDS.userMemberB },
+    body: { userId: IDS.userAdmin },
   },
   {
     name: "org.invite.managerA",
@@ -1730,6 +1730,47 @@ export const CASES: ContractCase[] = [
     path: "/api/organizations/{{orgAlpha}}",
     body: { name: "阿尔法组（改名）" },
   },
+
+  // ---------- 多组织：成员管理（P3，D-60） ----------
+  // 结尾处把成员甲拉进贝塔组（已在阿尔法组），验证一人可同时在两个组织；随后按组织移出，状态复原
+  {
+    name: "org.invite.admin.multi-org",
+    role: "admin",
+    method: "POST",
+    path: "/api/organizations/{{orgBeta}}/invite",
+    body: { userId: IDS.userMemberA },
+  },
+  { name: "org.members.list.admin.multi-org", role: "admin", method: "GET", path: "/api/organizations/{{orgBeta}}/members" },
+  {
+    name: "org.members.delete.admin.multi-org.no-org",
+    role: "admin",
+    method: "DELETE",
+    path: "/api/members/{{userMemberA}}",
+  },
+  {
+    name: "org.members.delete.admin.multi-org.with-org",
+    role: "admin",
+    method: "DELETE",
+    path: "/api/members/{{userMemberA}}",
+    body: { orgId: IDS.orgBeta },
+  },
+  {
+    name: "org.members.list.admin.after-multi-org-remove",
+    role: "admin",
+    method: "GET",
+    path: "/api/organizations/{{orgBeta}}/members",
+  },
+
+  // ---------- 多组织：当前组织切换（P2，D-62） ----------
+  // 放在收尾段：切换会改会话的 active_org_id，避免影响前面的用例
+  { name: "session.org.anon", role: "anon", method: "POST", path: "/api/session/org", body: { orgId: "org-alpha" } },
+  { name: "session.org.memberA.cross-org", role: "memberA", method: "POST", path: "/api/session/org", body: { orgId: "org-beta" } },
+  { name: "session.org.memberA.missing-org", role: "memberA", method: "POST", path: "/api/session/org", body: { orgId: "no-such-org" } },
+  { name: "session.org.memberA.null", role: "memberA", method: "POST", path: "/api/session/org", body: { orgId: null } },
+  { name: "session.org.memberA.own", role: "memberA", method: "POST", path: "/api/session/org", body: { orgId: "org-alpha" } },
+  { name: "session.org.managerA.own", role: "managerA", method: "POST", path: "/api/session/org", body: { orgId: "org-alpha" } },
+  { name: "session.org.admin.scoped", role: "admin", method: "POST", path: "/api/session/org", body: { orgId: "org-beta" } },
+  { name: "session.org.admin.all", role: "admin", method: "POST", path: "/api/session/org", body: { orgId: null } },
 
   // ---------- 收尾：登出 ----------
   { name: "auth.logout.memberA", role: "memberA", method: "POST", path: "/api/auth/logout", freshLogin: true },

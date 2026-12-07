@@ -330,6 +330,7 @@ async function main(): Promise<void> {
     const settingsPage = await fetch(`${base}/settings`, { headers: { cookie } });
     const settingsHtml = await settingsPage.text();
     check("管理员 GET /settings 返回 200", settingsPage.status === 200, `status=${settingsPage.status}`);
+    check("顶栏显示当前组织（管理员为全部组织）", settingsHtml.includes('aria-label="当前组织"') && settingsHtml.includes("全部组织"));
     check(
       "/settings 默认 Tab 渲染出组织信息、成员列表与待审批申请（含夹具成员）",
       settingsHtml.includes("设置") &&
@@ -513,6 +514,7 @@ async function main(): Promise<void> {
     const managerTasksHtml = await pageHtml("/tasks", manager.cookie);
     const memberTasksHtml = await pageHtml("/tasks", member.cookie);
     check("普通成员任务页说明只看本人发布/负责", memberTasksHtml.includes("仅显示本组织内我发布或当前负责的任务"));
+    check("普通成员顶栏显示当前组织", memberTasksHtml.includes('aria-label="当前组织"') && memberTasksHtml.includes("阿尔法组"));
     check("任务页展示优先级排序入口", memberTasksHtml.includes("任务排序") && memberTasksHtml.includes("优先级：高优先在前"));
     check("任务页展示个人维度筛选与管理入口", memberTasksHtml.includes("任务维度") && memberTasksHtml.includes("管理维度"));
     check(

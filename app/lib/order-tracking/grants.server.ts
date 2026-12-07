@@ -129,7 +129,13 @@ export function grantOrderIdsForOrg(orgId: string): Set<string> {
 }
 
 export function orgManagerNames(orgId: string): string[] {
-  return rows<{ name: string }>(db(), "SELECT name FROM users WHERE org_id=? AND role='manager' AND is_active=1 ORDER BY name", orgId).map(
-    (row) => row.name,
-  );
+  return rows<{ name: string }>(
+    db(),
+    `SELECT u.name AS name
+       FROM organization_memberships m
+       JOIN users u ON u.id = m.user_id
+      WHERE m.org_id=? AND m.role='manager' AND m.ended_at IS NULL AND u.is_active=1
+      ORDER BY u.name`,
+    orgId,
+  ).map((row) => row.name);
 }

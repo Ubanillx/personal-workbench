@@ -543,7 +543,14 @@ function notifyReport(recipientId: string, actorId: string, reportId: string, ty
  * 角色改造后按「manager 审批本组织周报」的语义改为按周报组织查询启用中的 manager。
  */
 function notifyOrgManagers(orgId: string, actorId: string, reportId: string, type: string, title: string, message: string): void {
-  const managers = rows<{ id: string }>(db(), "SELECT id FROM users WHERE org_id=? AND role='manager' AND is_active=1", orgId);
+  const managers = rows<{ id: string }>(
+    db(),
+    `SELECT u.id AS id
+       FROM organization_memberships m
+       JOIN users u ON u.id = m.user_id
+      WHERE m.org_id=? AND m.role='manager' AND m.ended_at IS NULL AND u.is_active=1`,
+    orgId,
+  );
   for (const manager of managers) {
     notifyReport(String(manager.id), actorId, reportId, type, title, message);
   }

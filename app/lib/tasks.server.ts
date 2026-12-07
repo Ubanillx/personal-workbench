@@ -328,8 +328,14 @@ export function validateOwner(
   if (!row) return { valid: false, message: "负责人不存在" };
   const user = toUser(row);
   if (!user.isActive) return { valid: false, message: "负责人已停用" };
-  if (options.orgId && user.role !== "admin" && user.orgId !== options.orgId) {
-    return { valid: false, message: "负责人必须属于该任务所在组织" };
+  if (options.orgId && user.role !== "admin") {
+    const membership = one(
+      database,
+      "SELECT 1 AS ok FROM organization_memberships WHERE user_id=? AND org_id=? AND ended_at IS NULL",
+      id,
+      options.orgId,
+    );
+    if (!membership) return { valid: false, message: "负责人必须属于该任务所在组织" };
   }
   return { valid: true, user };
 }
@@ -351,9 +357,14 @@ export function notify(
 export function orgManagerIds(database: Db, taskId: string): string[] {
   const task = one<{ orgId: string | null }>(database, "SELECT org_id AS orgId FROM tasks WHERE id=?", taskId);
   if (!task?.orgId) return [];
-  return rows<{ id: string }>(database, "SELECT id FROM users WHERE org_id=? AND role='manager' AND is_active=1", task.orgId).map(
-    (row) => row.id,
-  );
+  return rows<{ id: string }>(
+    database,
+    `SELECT u.id AS id
+       FROM organization_memberships m
+       JOIN users u ON u.id = m.user_id
+      WHERE m.org_id=? AND m.role='manager' AND m.ended_at IS NULL AND u.is_active=1`,
+    task.orgId,
+  ).map((row) => row.id);
 }
 
 /**

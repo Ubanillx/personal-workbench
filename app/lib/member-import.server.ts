@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as XLSX from "xlsx";
 import { hashPassword, validatePassword } from "../../server/src/security/password";
 import { db, now, one, rows, run } from "./db.server";
+import { upsertMembership } from "./memberships.server";
 import { EMAIL_PATTERN, USERNAME_PATTERN } from "./session.server";
 
 /**
@@ -365,11 +366,12 @@ export async function importMembers(
         skipped += 1;
         continue;
       }
+      const userId = randomUUID();
       run(
         database,
         `INSERT INTO users(id,username,email,name,role,org_id,password_hash,must_change_password,is_active,created_at,updated_at)
          VALUES(?,?,?,?,?,?,?,1,1,?,?)`,
-        randomUUID(),
+        userId,
         row.username,
         row.email,
         row.name,
@@ -379,6 +381,7 @@ export async function importMembers(
         stamp,
         stamp,
       );
+      if (row.orgId) upsertMembership(userId, row.orgId, row.role, null);
       created += 1;
       accounts.push({ row: row.row, username: row.username, name: row.name, orgName: row.orgName ?? "" });
     }

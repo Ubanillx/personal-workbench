@@ -241,6 +241,20 @@ body {
   margin-left: auto;
 }
 
+/* 当前组织切换器：组织名过长时截断，避免挤压右侧操作区 */
+.org-switcher {
+  display: inline-flex;
+  align-items: center;
+}
+.org-switcher-label {
+  display: inline-block;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
 @media (max-width: 991px) {
   .app-sider {
     position: fixed !important;
@@ -267,6 +281,9 @@ body {
   .account-details,
   .account-name {
     display: none;
+  }
+  .org-switcher-label {
+    max-width: 76px;
   }
   .table-toolbar > * {
     min-width: 0;

@@ -39,6 +39,7 @@ export default [
   route("api/auth/password", "routes/api.auth.password.ts"),
   route("api/auth/logout", "routes/api.auth.logout.ts"),
   route("api/auth/me", "routes/api.auth.me.ts"),
+  route("api/session/org", "routes/api.session.org.ts"),
   route("api/access-info", "routes/api.access-info.ts"),
 
   // 各域端点

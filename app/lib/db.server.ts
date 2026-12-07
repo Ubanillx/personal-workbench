@@ -61,7 +61,7 @@ export function toUser(row: Record<string, unknown>): User {
 }
 
 /** 用户查询的列清单：会话与鉴权共用，保证 toUser 拿到 orgName 等字段 */
-const USER_COLUMNS = `u.id AS id,
+export const USER_COLUMNS = `u.id AS id,
                        u.username AS username,
                        u.email AS email,
                        u.name AS name,
@@ -71,7 +71,7 @@ const USER_COLUMNS = `u.id AS id,
                        u.is_active AS isActive,
                        u.must_change_password AS mustChangePassword`;
 
-const USER_FROM = `FROM users u LEFT JOIN organizations o ON o.id = u.org_id`;
+export const USER_FROM = `FROM users u LEFT JOIN organizations o ON o.id = u.org_id`;
 
 export const USER_SELECT = `SELECT ${USER_COLUMNS} ${USER_FROM}`;
 

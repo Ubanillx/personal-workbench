@@ -3,6 +3,11 @@
 > 账号密码 + 多组织改造（`009`/`010`）已在本分支生效：新增 `organizations` 与 `organization_join_requests`，
 > `users` 重建（用户名/邮箱/密码哈希/组织归属/强制改密），`task_comments` 与 `notifications` 重建（角色与事件类型的 CHECK 放开），
 > 五张业务表补 `NOT NULL org_id`，`access_tokens` 已删除。设计和决策见 `ACCOUNTS_AND_ORGS.md`。
+>
+> 多组织升级（P1/P2，迁移 `033` / `034`）：新增 `organization_memberships`（从 `users.org_id` 回填，含 `ended_at` 历史）、
+> `access_sessions.active_org_id`、`order_team_members.org_id`。**P2 起会话按成员表解析当前组织与角色**，
+> 组织加入/移出/归档/改角色与批量导入双写成员表；`users.org_id / users.role` 过渡期保留供旧查询使用，
+> 等成员管理界面落地后再由后续迁移删除。设计见 `MULTI_ORG_MEMBERSHIP.md`。
 
 ## 存储位置
 
@@ -16,17 +21,18 @@
 - 时间戳统一为 ISO-8601 UTC 字符串（`new Date().toISOString()`），主键统一 `randomUUID()`（TEXT）。
 - 数据库路径由 `DATABASE_PATH` 决定，默认 `data/workbench.sqlite`。
 
-## 表清单（31 张活表 + 32 个迁移）
+## 表清单（32 张活表 + 34 个迁移）
 
-### 身份、组织与认证（5）
+### 身份、组织与认证（6）
 
-| 表                           | 关键字段                                                                                                           | 说明                                                                   |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `users`                      | `username` UNIQUE, `email` UNIQUE, `password_hash`, `role(admin/manager/member)`, `org_id`, `must_change_password` | 角色与归属受 CHECK 约束；管理员 `org_id` 为 NULL，其他人**必须**有组织 |
-| `organizations`              | `name` UNIQUE, `status(active/archived)`, `kind(department/leadership)`, `created_by`, `archived_at`               | 多组织主体；`kind=leadership` 的成员对订单全局只读；解散 = `archived`  |
-| `organization_join_requests` | `kind(join/leave/invite)`, `user_id`, `org_id`, `status(pending/approved/rejected/cancelled)`, `decided_by`        | 入组/退组/被拉入的完整台账；部分唯一索引保证「同时只有一个 pending」   |
-| `access_sessions`            | `session_hash` UNIQUE, `expires_at`, `revoked_at`                                                                  | 浏览器会话（cookie 值的 sha256），有效期 30 天                         |
-| `api_tokens`                 | `token_hash` UNIQUE                                                                                                | ⚠️ 仅由 JSON 迁移代码写入，无路由读取（`DEBT-05`）                     |
+| 表                           | 关键字段                                                                                                           | 说明                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `users`                      | `username` UNIQUE, `email` UNIQUE, `password_hash`, `role(admin/manager/member)`, `org_id`, `must_change_password` | 角色与归属受 CHECK 约束；管理员 `org_id` 为 NULL，其他人**必须**有组织    |
+| `organization_memberships`   | `(user_id, org_id)`, `role(manager/member)`, `joined_at`, `ended_at`, `created_by`                                 | 一人多组织的成员关系；P2 起会话按它解析当前组织，移出/归档只写 `ended_at` |
+| `organizations`              | `name` UNIQUE, `status(active/archived)`, `kind(department/leadership)`, `created_by`, `archived_at`               | 多组织主体；`kind=leadership` 的成员对订单全局只读；解散 = `archived`     |
+| `organization_join_requests` | `kind(join/leave/invite)`, `user_id`, `org_id`, `status(pending/approved/rejected/cancelled)`, `decided_by`        | 入组/退组/被拉入台账；033 起唯一索引放宽为「每人每组织一条 pending」      |
+| `access_sessions`            | `session_hash` UNIQUE, `expires_at`, `revoked_at`, `active_org_id`                                                 | 浏览器会话（cookie 值的 sha256），有效期 30 天；033 加当前组织列          |
+| `api_tokens`                 | `token_hash` UNIQUE                                                                                                | ⚠️ 仅由 JSON 迁移代码写入，无路由读取（`DEBT-05`）                        |
 
 > `access_tokens`（用户长期令牌）已在 `010` 迁移中删除：登录改为用户名 + 密码，会话仍走 `access_sessions`。
 
@@ -84,6 +90,15 @@
 键由订单 + 类型 + 日期 + 当天组成，已读只压当天。开启推送的节点会另外写一条 `order_due` / `order_overdue`
 通知用于实时弹窗，铃铛列表会过滤这些落库记录，避免同一条提醒出现两次。
 
+迁移 `033_organization_memberships.sql`（多组织 P1/P2）新增 `organization_memberships` 并从 `users.org_id` 回填
+（原 `manager` 保留 `manager`，其余 `member`；`joined_at` 取最近一次已通过的入组/拉入时间，缺失时用账号创建时间；
+`ended_at` 为空的成员关系才参与当前组织解析）；给 `access_sessions` 增加可空的 `active_org_id`
+（不加外键，失效组织由会话读取时回落）；把「每人一条 pending 申请」放宽为「每人每组织一条」。
+迁移 `034_order_team_org.sql` 重建 `order_team_members`，增加 `NOT NULL org_id` 并按双方旧 `users.org_id` 回填
+（销售员无组织时退回跟单员组织；允许跨组织关系按关系所在组织各存一行）。
+P2 起 `sessionUser` 用成员表覆盖当前组织与角色（`POST /api/session/org` 切换），组织流程同时双写
+`users.org_id/role` 与成员表；管理员仍固定「全部组织」视图。
+
 ### 销售跟单（13，迁移 025 / 026 / 028 / 030 / 032）
 
 | 表                             | 关键字段                                                                                                                     | 说明                                                                                                             |
@@ -93,7 +108,7 @@
 | `order_node_rules`             | `org_id`, `node_code`, `anchor`, `lead_days`, `anchor_node_code`, `day_type`, `dependency_codes`                             | 按组织的节点时效与串行依赖；锚点为交期 / 订单导入日 / 验货日期 / 上游节点完成日，行内空值回退代码目录默认值      |
 | `order_node_events`            | `order_id`, `node_id`, `action`, `from_status`, `to_status`, `actor_id`, `created_at`                                        | 完成 / 重开 / 不适用 / 恢复 / 改派 / 挂载 / 导入的审计流水                                                       |
 | `order_import_batches`         | `file_sha256`, `total_rows`, `success_rows`, `failed_rows`, `failure_json`                                                   | 每次导入的批次结果与失败行明细                                                                                   |
-| `order_team_members`           | `(supervisor_id, member_id)`                                                                                                 | 跟单组上下级关系；有配置时管理者只看到自己与下属名下订单                                                         |
+| `order_team_members`           | `(org_id, supervisor_id, member_id)`                                                                                         | 跟单组上下级关系；034 起按组织隔离（当前代码不读这层关系）                                                       |
 | `order_reminder_reads`         | `(user_id, reminder_key)`, `read_at`                                                                                         | 跟单到期提醒的已读状态；key 带当天日期，点掉只压当天                                                             |
 | `order_reminder_policies`      | `(org_id, node_code)`, `enabled`, `offsets`(JSON 天数数组), `push`, `updated_by`                                             | 按组织 + 节点类型的提醒日与推送开关；无行时用内置默认（交期 7/3/1/0，节点 3/1/0）                                |
 | `order_reminder_deliveries`    | `(recipient_id, reminder_key, day)`, `created_at`                                                                            | 到期提醒推送去重；同一人同一条提醒同一天只发一次，重复扫描不刷屏                                                 |
@@ -102,7 +117,7 @@
 | `order_collaboration_requests` | `order_id`, `requester_id`, `requester_org_id`, `status`, `decided_by`                                                       | 同合同（不限组织）被别人先导入时的并入申请；订单第一个导入人（`sales_orders.created_by`）或 admin 审批           |
 | `order_collaboration_settings` | `id=1`, `require_review`, `receiver_mode`, `updated_by`                                                                      | 全局协作开关（admin）；关闭审核时自动批准 pending，关闭接收人模式时放开跨部门指派                                |
 
-订单头有 `org_id`；节点、事件经 `order_id` 归属组织；`order_team_members` 经 `users` 归属。
+订单头有 `org_id`；节点、事件经 `order_id` 归属组织；`order_team_members` 034 起直接带 `org_id`（旧关系回填时取销售员组织，缺失时退回跟单员组织）。
 `order_nodes.status`：`pending` / `in_progress` / `done` / `skipped`（不适用）；
 `progress_percent` = 已完成 / 非不适用销售节点，全部不适用时记 100%（产品部挂载位不计入）。
 已完成与不适用都视为满足下游前置。详见 [`ORDER_TRACKING.md`](ORDER_TRACKING.md)。

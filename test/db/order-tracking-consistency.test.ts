@@ -52,6 +52,11 @@ function seedUser(name: string, role: "manager" | "member", orgId: string | null
        VALUES(?,?,?,?,?,?,'locked$',0,?,?,?)`,
     )
     .run(id, `u${seq}`, `u${seq}@local.invalid`, name, role, orgId, active, stamp, stamp);
+  if (orgId) {
+    database
+      .prepare("INSERT INTO organization_memberships(user_id,org_id,role,joined_at,ended_at,created_by) VALUES(?,?,?,?,NULL,NULL)")
+      .run(id, orgId, role, stamp);
+  }
   return { id, username: `u${seq}`, email: "", name, role, orgId, orgName: null, isActive: active === 1, mustChangePassword: false };
 }
 

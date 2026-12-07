@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { UserRole } from "../../shared/types/domain";
 import { hashPassword, isLockedPasswordHash, validatePassword, verifyPassword } from "../../server/src/security/password";
-import { db, hash, now, one, run, toUser, USER_AUTH_SELECT, USER_SELECT, type User } from "./db.server";
+import { db, hash, now, one, run, toUser, USER_AUTH_SELECT, USER_COLUMNS, USER_FROM, USER_SELECT, type User } from "./db.server";
 import { fail } from "./http.server";
+import { findActiveMembership, findActiveOrganization, resolveActiveOrg } from "./memberships.server";
 
 /**
  * 认证：用户名 + 密码 → HttpOnly 会话 Cookie。
@@ -58,12 +59,34 @@ export function sessionUser(request: Request, cookieName: string): User | null {
   if (!raw) return null;
   const row = one<Record<string, unknown>>(
     db(),
-    `${USER_SELECT} JOIN access_sessions s ON s.user_id = u.id
+    `SELECT ${USER_COLUMNS}, s.active_org_id AS activeOrgId
+       ${USER_FROM}
+       JOIN access_sessions s ON s.user_id = u.id
       WHERE s.session_hash=? AND s.revoked_at IS NULL AND s.expires_at>? AND u.is_active=1`,
     hash(raw),
     now(),
   );
-  return row ? toUser(row) : null;
+  if (!row) return null;
+  const user = toUser(row);
+  // 管理员保持「全部组织」视图（D-28），orgFilter 对 admin 不追加组织条件
+  if (user.role === "admin") {
+    user.orgId = null;
+    user.orgName = null;
+    return user;
+  }
+  const activeOrgId = row.activeOrgId === null || row.activeOrgId === undefined ? null : String(row.activeOrgId);
+  const resolved = resolveActiveOrg(user.id, activeOrgId, { orgId: user.orgId, role: user.role });
+  if (resolved) {
+    user.orgId = resolved.orgId;
+    user.orgName = resolved.orgName;
+    // 角色跟着当前组织走：A 组织管理者、B 组织普通成员可以共存（D-61）
+    user.role = resolved.role;
+  } else {
+    user.orgId = null;
+    user.orgName = null;
+    user.role = "member";
+  }
+  return user;
 }
 
 /** 新建会话并返回原始 session 值（仅用于写入 Cookie，落库只存 sha256） */
@@ -83,6 +106,36 @@ export function createSession(userId: string): string {
 
 export function revokeSession(raw: string): void {
   run(db(), "UPDATE access_sessions SET revoked_at=? WHERE session_hash=?", now(), hash(raw));
+}
+
+export type SwitchOrgResult = { ok: true; data: { activeOrgId: string | null } } | { ok: false; response: Response };
+
+/**
+ * 切换当前组织（写当前会话的 `active_org_id`，不动其它设备）。
+ *
+ * - 普通用户/组织管理者：目标组织必须在有效成员关系中（或有旧 `users.org_id` 兜底），否则 404；
+ * - 管理员：P2 仍固定「全部组织」视图，传具体组织返回 400，等到多组织界面一并开放。
+ */
+export function switchSessionOrg(user: User, request: Request, cookieName: string, input: unknown): SwitchOrgResult {
+  const orgId = typeof input === "string" && input.trim() ? input.trim() : null;
+  if (user.role === "admin") {
+    if (orgId !== null) {
+      return { ok: false, response: fail("ADMIN_ALL_ORGS", "管理员当前固定查看全部组织，暂不支持切换到单个组织", 400) };
+    }
+  } else {
+    if (!orgId) return { ok: false, response: fail("VALIDATION_ERROR", "请选择要切换的组织", 400) };
+    if (!findActiveOrganization(orgId)) return { ok: false, response: notFound() };
+    const membership = findActiveMembership(user.id, orgId);
+    if (!membership) {
+      const legacy = one<{ orgId: string | null }>(db(), "SELECT org_id AS orgId FROM users WHERE id=?", user.id);
+      if (legacy?.orgId !== orgId) return { ok: false, response: notFound() };
+    }
+  }
+  const raw = readCookie(request, cookieName);
+  if (raw) {
+    run(db(), "UPDATE access_sessions SET active_org_id=? WHERE session_hash=? AND revoked_at IS NULL", orgId, hash(raw));
+  }
+  return { ok: true, data: { activeOrgId: orgId } };
 }
 
 /** 改密后撤销该用户的其他会话，保留当前这个 */

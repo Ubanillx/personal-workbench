@@ -354,6 +354,9 @@ export function createFixture(): Fixture {
   const insertOrg = db.prepare(
     "INSERT INTO organizations(id,name,description,status,created_by,created_at,updated_at,archived_at) VALUES(?,?,?,?,?,?,?,?)",
   );
+  const insertMembership = db.prepare(
+    "INSERT INTO organization_memberships(user_id,org_id,role,joined_at,ended_at,created_by) VALUES(?,?,?,?,NULL,NULL)",
+  );
   const insertAccount = (account: SeedAccount): void => {
     const credential = ACCOUNTS[account.key];
     // `noOrg` 是 `role='member'` 且 `org_id IS NULL` 的账号：D-20/D-24 的注册流程产生的就是这种行
@@ -372,6 +375,10 @@ export function createFixture(): Fixture {
       STAMP,
       STAMP,
     );
+    // 夹具直接插 users.org_id，迁移 033 的回填发生在插数据之前，所以这里显式补成员关系
+    if (account.orgId) {
+      insertMembership.run(account.id, account.orgId, account.role === "manager" ? "manager" : "member", STAMP);
+    }
   };
 
   // 顺序是刚需：organizations.created_by 引用 users(id)，而 users.org_id 又引用 organizations(id)。
