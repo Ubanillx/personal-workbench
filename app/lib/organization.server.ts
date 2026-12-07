@@ -310,6 +310,8 @@ export type AccountFilters = {
 function accountWhere(filters: AccountFilters, orgId: string | undefined, prefix: "u" | "m"): { where: string; params: string[] } {
   const clauses: string[] = [];
   const params: string[] = [];
+  // 组织成员列表只列「当前有效」的成员关系：移出/归档后 ended_at 非空，不再出现
+  if (prefix === "m") clauses.push("m.ended_at IS NULL");
   if (orgId) {
     clauses.push(`${prefix}.org_id=?`);
     params.push(orgId);

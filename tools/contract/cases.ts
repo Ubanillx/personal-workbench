@@ -359,6 +359,8 @@ export const CASES: ContractCase[] = [
   },
   { name: "org.members.list.managerA.after-invite", role: "managerA", method: "GET", path: "/api/organizations/{{orgAlpha}}/members" },
   { name: "org.members.delete.managerA.invited", role: "managerA", method: "DELETE", path: "/api/members/{{userNoOrg}}" },
+  // 移出后成员列表必须立刻不再出现该账号（ended_at 过滤）
+  { name: "org.members.list.managerA.after-remove", role: "managerA", method: "GET", path: "/api/organizations/{{orgAlpha}}/members" },
   {
     name: "org.invite.admin",
     role: "admin",
@@ -370,6 +372,12 @@ export const CASES: ContractCase[] = [
   // ---------- 入组申请 → 审批（17，D-24 / D-30） ----------
   { name: "org.members.list.admin.new-org", role: "admin", method: "GET", path: "/api/organizations/{{orgNew}}/members" },
   { name: "org.members.delete.admin.invited", role: "admin", method: "DELETE", path: "/api/members/{{userNoOrg}}" },
+  {
+    name: "org.members.list.admin.new-org.after-remove",
+    role: "admin",
+    method: "GET",
+    path: "/api/organizations/{{orgNew}}/members",
+  },
   {
     name: "org.join.request.noOrg",
     role: "noOrg",
