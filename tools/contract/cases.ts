@@ -716,6 +716,8 @@ export const CASES: ContractCase[] = [
   { name: "orders.list.anon", role: "anon", method: "GET", path: "/api/orders" },
   { name: "orders.list.memberA", role: "memberA", method: "GET", path: "/api/orders" },
   { name: "orders.list.managerA", role: "managerA", method: "GET", path: "/api/orders" },
+  // 显式带 page/size 时返回分页包（orders 只含当页，节点也只加载当页）
+  { name: "orders.list.managerA.page", role: "managerA", method: "GET", path: "/api/orders?page=1&size=20" },
   { name: "orders.import.anon", role: "anon", method: "POST", path: "/api/orders/import" },
   {
     name: "orders.import.memberA.invalid-file",

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import dayjs from "dayjs";
 import { db, now, one, rows, run, type Db, type User } from "../db.server";
+import type { Paged, Paging } from "../paging";
 import { isLeadershipUser, orderVisibilityClause, organizationKind } from "./access.server";
 import { isProductNode, orderNodeDefinition } from "./catalog";
 import {
@@ -94,6 +95,8 @@ export type OrderFilters = {
   /** 组织（领导组 / 管理员跨组织筛选） */
   orgId?: string | undefined;
   month?: string | undefined;
+  /** 单订单详情：只查这一单，不再全量 listOrders 后 filter */
+  orderId?: string | undefined;
 };
 
 export type OrderResult<T> = { ok: true; data: T } | { ok: false; code: string; message: string; status: number };
@@ -160,6 +163,10 @@ function filterClause(filters: OrderFilters): { clause: string; params: unknown[
   if (filters.month && /^\d{4}-\d{2}$/u.test(filters.month)) {
     clauses.push("substr(o.factory_contract_due, 1, 7)=?");
     params.push(filters.month);
+  }
+  if (filters.orderId) {
+    clauses.push("o.id=?");
+    params.push(filters.orderId);
   }
   return { clause: clauses.length ? clauses.map((item) => `(${item})`).join(" AND ") : "1=1", params };
 }
@@ -238,25 +245,25 @@ function buildDerivedNodes(nodes: OrderNodeRow[]): OrderNodeRow[] {
   });
 }
 
-export function listOrders(user: User, filters: OrderFilters = {}): OrderRow[] {
-  const database = db();
-  const scope = orderScope(user);
-  const filter = filterClause(filters);
-  const found = rows<Record<string, unknown>>(
-    database,
-    `SELECT ${ORDER_COLUMNS} FROM sales_orders o
+/** 订单列表的排序：工厂交期空值最后，其次合同号、工厂（与原有摘要顺序一致） */
+const ORDER_LIST_ORDER = `ORDER BY o.factory_contract_due IS NULL, o.factory_contract_due, o.customer_contract_no, o.factory`;
+const ORDER_LIST_FROM = `FROM sales_orders o
        LEFT JOIN users t ON t.id = o.created_by
-       JOIN organizations org ON org.id = o.org_id
-      WHERE ${scope.clause} AND ${filter.clause}
-      ORDER BY o.factory_contract_due IS NULL, o.factory_contract_due, o.customer_contract_no, o.factory`,
-    ...scope.params,
-    ...filter.params,
-  );
+       JOIN organizations org ON org.id = o.org_id`;
+
+/** 摘要表只需要的节点字段：详情 / 看板 / 卡点仍用完整 OrderNodeRow */
+export type OrderNodeSummary = Pick<
+  OrderNodeRow,
+  "code" | "department" | "status" | "dueDate" | "overdueDays" | "blocked" | "remark" | "completedAt" | "completedByName"
+>;
+export type OrderSummaryRow = Omit<OrderRow, "nodes"> & { nodes: OrderNodeSummary[] };
+
+function mapOrderRows(found: Record<string, unknown>[], user: User): OrderRow[] {
   const leadership = isLeadershipUser(user);
   const grantSelf = user.role === "admin" ? new Set<string>() : grantOrderIdsForUser(user.id);
   const grantOrg = user.role === "manager" && user.orgId ? grantOrderIdsForOrg(user.orgId) : new Set<string>();
   const collaborating = collaboratingOrderIds(found.map((row) => String(row.id)));
-  const orders: OrderRow[] = found.map((row) => {
+  return found.map((row) => {
     const id = String(row.id);
     const orgId = String(row.orgId);
     const createdBy = String(row.createdBy);
@@ -300,9 +307,81 @@ export function listOrders(user: User, filters: OrderFilters = {}): OrderRow[] {
       nodes: [],
     };
   });
+}
+
+function attachNodes(orders: OrderRow[]): OrderRow[] {
   const nodes = loadNodes(orders.map((order) => order.id));
   for (const order of orders) order.nodes = buildDerivedNodes(nodes.get(order.id) ?? []);
   return orders;
+}
+
+export function listOrders(user: User, filters: OrderFilters = {}): OrderRow[] {
+  const scope = orderScope(user);
+  const filter = filterClause(filters);
+  const found = rows<Record<string, unknown>>(
+    db(),
+    `SELECT ${ORDER_COLUMNS} ${ORDER_LIST_FROM} WHERE ${scope.clause} AND ${filter.clause} ${ORDER_LIST_ORDER}`,
+    ...scope.params,
+    ...filter.params,
+  );
+  return attachNodes(mapOrderRows(found, user));
+}
+
+/**
+ * 摘要列表的一页：只查当前页订单，只为这一页加载节点。
+ * 打开详情时仍走 getOrder（单订单），不再把整张订单表重新传一遍。
+ */
+export function ordersPage(user: User, filters: OrderFilters, paging: Paging): Paged<OrderRow> {
+  const database = db();
+  const scope = orderScope(user);
+  const filter = filterClause(filters);
+  const total = Number(
+    one<{ n: number }>(
+      database,
+      `SELECT COUNT(*) AS n FROM sales_orders o WHERE ${scope.clause} AND ${filter.clause}`,
+      ...scope.params,
+      ...filter.params,
+    )?.n ?? 0,
+  );
+  const pages = Math.max(1, Math.ceil(total / paging.size));
+  const page = Math.min(Math.max(1, paging.page), pages);
+  const offset = (page - 1) * paging.size;
+  const found =
+    total === 0
+      ? []
+      : rows<Record<string, unknown>>(
+          database,
+          `SELECT ${ORDER_COLUMNS} ${ORDER_LIST_FROM} WHERE ${scope.clause} AND ${filter.clause} ${ORDER_LIST_ORDER} LIMIT ? OFFSET ?`,
+          ...scope.params,
+          ...filter.params,
+          paging.size,
+          offset,
+        );
+  return {
+    rows: attachNodes(mapOrderRows(found, user)),
+    total,
+    page,
+    size: paging.size,
+    sort: { key: "factoryDue", direction: "asc" },
+  };
+}
+
+/** 摘要行：去掉详情/看板才需要的节点字段，减少列表 JSON 体积 */
+export function toSummaryRow(order: OrderRow): OrderSummaryRow {
+  return {
+    ...order,
+    nodes: order.nodes.map((node) => ({
+      code: node.code,
+      department: node.department,
+      status: node.status,
+      dueDate: node.dueDate,
+      overdueDays: node.overdueDays,
+      blocked: node.blocked,
+      remark: node.remark,
+      completedAt: node.completedAt,
+      completedByName: node.completedByName,
+    })),
+  };
 }
 
 export type OrderEventRow = {
@@ -331,8 +410,8 @@ export function getOrder(
   user: User,
   orderId: string,
 ): { order: OrderRow; events: OrderEventRow[]; members: OrderMember[]; assigneeOptions: OrderAssigneeOption[] } | null {
-  const orders = listOrders(user).filter((order) => order.id === orderId);
-  const order = orders[0];
+  // 详情只查这一单（含节点），不再全量 listOrders 后 filter
+  const order = listOrders(user, { orderId })[0];
   if (!order) return null;
   const found = rows<Record<string, unknown>>(
     db(),
@@ -543,8 +622,51 @@ export function facetsFromOrders(orders: OrderRow[]): {
   };
 }
 
+/**
+ * 筛选下拉的候选值：只查订单头（客户 / 工厂 / 销售员 / 跟单员 / 组织），
+ * 不再为了算 facets 把全部节点也加载出来。
+ */
+export function orderFacetsFor(user: User, filters: OrderFilters = {}): ReturnType<typeof facetsFromOrders> {
+  const scope = orderScope(user);
+  const filter = filterClause(filters);
+  const found = rows<Record<string, unknown>>(
+    db(),
+    `SELECT o.customer_name AS customerName, o.factory AS factory, o.salesperson_id AS salespersonId,
+            o.salesperson_name AS salespersonName, o.created_by AS createdBy, t.name AS trackerName,
+            o.org_id AS orgId, org.name AS orgName
+       ${ORDER_LIST_FROM}
+      WHERE ${scope.clause} AND ${filter.clause}`,
+    ...scope.params,
+    ...filter.params,
+  );
+  const customers = [...new Set(found.map((row) => String(row.customerName ?? "")).filter(Boolean))].toSorted((a, b) =>
+    a.localeCompare(b, "zh-Hans-CN"),
+  );
+  const factories = [...new Set(found.map((row) => String(row.factory ?? "")).filter(Boolean))].toSorted((a, b) =>
+    a.localeCompare(b, "zh-Hans-CN"),
+  );
+  const people = new Map<string, string>();
+  const trackers = new Map<string, string>();
+  const orgs = new Map<string, string>();
+  for (const row of found) {
+    const salespersonId = row.salespersonId === null || row.salespersonId === undefined ? "" : String(row.salespersonId);
+    if (salespersonId) people.set(salespersonId, String(row.salespersonName ?? "") || salespersonId);
+    const createdBy = String(row.createdBy ?? "");
+    if (createdBy) trackers.set(createdBy, String(row.trackerName ?? "") || createdBy);
+    const orgId = String(row.orgId ?? "");
+    if (orgId) orgs.set(orgId, String(row.orgName ?? "") || orgId);
+  }
+  return {
+    customers,
+    factories,
+    salespeople: [...people].map(([id, name]) => ({ id, name })),
+    trackers: [...trackers].map(([id, name]) => ({ id, name })),
+    orgs: [...orgs].map(([id, name]) => ({ id, name })),
+  };
+}
+
 export function orderFacets(user: User): ReturnType<typeof facetsFromOrders> {
-  return facetsFromOrders(listOrders(user));
+  return orderFacetsFor(user);
 }
 
 /* ------------------------------------------------------------------ 节点回写 */

@@ -1,9 +1,9 @@
 {
   "meta": {
-    "generatedAt": "2026-12-07T02:25:23.568Z",
+    "generatedAt": "2026-12-10T02:41:23.071Z",
     "entry": "npm run serve",
     "node": "22.22.2",
-    "caseCount": 451
+    "caseCount": 452
   },
   "responses": [
     {
@@ -8025,6 +8025,43 @@
             "trackers": [],
             "orgs": []
           }
+        }
+      }
+    },
+    {
+      "name": "orders.list.managerA.page",
+      "role": "managerA",
+      "request": {
+        "method": "GET",
+        "path": "/api/orders?page=1&size=20"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "orders": [],
+          "facets": {
+            "customers": [],
+            "factories": [],
+            "salespeople": [],
+            "trackers": [],
+            "orgs": []
+          },
+          "total": 0,
+          "page": 1,
+          "size": 20
         }
       }
     },

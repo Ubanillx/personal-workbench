@@ -47,9 +47,9 @@ export type Paged<T> = {
 /** 中文文本的排序规则：与页面原来 `localeCompare(..., "zh-Hans-CN")` 逐字一致（拼音序） */
 export const compareZh = (a: string, b: string): number => a.localeCompare(b, "zh-Hans-CN");
 
-function toPageSize(value: string | null): PageSize {
+function toPageSize(value: string | null, fallback: PageSize = DEFAULT_PAGE_SIZE): PageSize {
   const numeric = Number(value);
-  return (PAGE_SIZES as readonly number[]).includes(numeric) ? (numeric as PageSize) : DEFAULT_PAGE_SIZE;
+  return (PAGE_SIZES as readonly number[]).includes(numeric) ? (numeric as PageSize) : fallback;
 }
 
 /**
@@ -59,9 +59,9 @@ function toPageSize(value: string | null): PageSize {
  * 「第 99 页但只有 3 页」要看总数才知道，由 `paging.server.ts` 的 `pageOf()` 钳到末页
  * （列表随时会被删到不足一页，钳制是常态而不是异常）。
  */
-export function pagingOf(searchParams: URLSearchParams): Paging {
+export function pagingOf(searchParams: URLSearchParams, defaultSize: PageSize = DEFAULT_PAGE_SIZE): Paging {
   const page = Number.parseInt(searchParams.get("page") ?? "", 10);
-  const size = toPageSize(searchParams.get("size"));
+  const size = toPageSize(searchParams.get("size"), defaultSize);
   const safePage = Number.isFinite(page) && page > 0 ? page : 1;
   return { page: safePage, size, offset: (safePage - 1) * size };
 }
