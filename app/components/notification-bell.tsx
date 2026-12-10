@@ -147,10 +147,16 @@ export function NotificationBell({ initial }: { initial: Notification[] }): Reac
     };
   }, []);
 
+  // Root loader 每次导航都会返回一份新的未读列表：直接采用它，不再额外请求 /api/notifications。
+  // 这样弱网下不会因为每次点侧栏都多出一条可能卡 4–5 秒的请求、占住浏览器同域连接槽。
+  // SSE 的 ready / open / resync 仍会触发差量同步，覆盖断线重连与实时事件。
+  const initialKey = initial.map((item) => item.id).join("|");
+  const lastInitialKey = useRef(initialKey);
   useEffect(() => {
-    // Root data may predate a child loader's overdue scan or a live SSE event.
-    void syncRef.current?.sync();
-  }, [initial]);
+    if (lastInitialKey.current === initialKey) return;
+    lastInitialKey.current = initialKey;
+    setItems(initial);
+  }, [initial, initialKey]);
 
   const footer =
     permission === "unsupported" ? (

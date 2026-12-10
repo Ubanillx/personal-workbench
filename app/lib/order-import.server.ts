@@ -82,10 +82,11 @@ function pad2(value: string): string {
 
 function toDateString(value: ExcelJS.CellValue): string | null {
   if (value === null || value === undefined || value === "") return null;
-  if (value instanceof Date) return dayjs(value).format("YYYY-MM-DD");
+  if (value instanceof Date) return value.getFullYear() < 2000 ? null : dayjs(value).format("YYYY-MM-DD");
   if (typeof value === "number" && Number.isFinite(value)) {
-    // Excel 序列日期（1900 基准）
+    // Excel 序列日期（1900 基准）；0/1 这类空值会落到 1899–1900，业务上视为「没有日期」
     const date = new Date(Date.UTC(1899, 11, 30) + Math.round(value) * 86_400_000);
+    if (date.getUTCFullYear() < 2000) return null;
     return `${date.getUTCFullYear()}-${pad2(String(date.getUTCMonth() + 1))}-${pad2(String(date.getUTCDate()))}`;
   }
   if (typeof value === "object") {

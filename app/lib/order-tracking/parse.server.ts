@@ -86,10 +86,14 @@ function formatParts(year: number, month: number, day: number): string | null {
  */
 export function parseDateCell(value: unknown): string | null {
   if (value === null || value === undefined || value === "") return null;
-  if (value instanceof Date) return formatParts(value.getFullYear(), value.getMonth() + 1, value.getDate());
+  if (value instanceof Date) {
+    // Excel 空日期 / 0 值会被序列化成 1899-12-30、1900-01-xx，业务上视为「没有日期」
+    if (value.getFullYear() < 2000) return null;
+    return formatParts(value.getFullYear(), value.getMonth() + 1, value.getDate());
+  }
   if (typeof value === "number" && Number.isFinite(value)) {
     const parsed = XLSX.SSF.parse_date_code(value);
-    if (!parsed) return null;
+    if (!parsed || parsed.y < 2000) return null;
     return formatParts(parsed.y, parsed.m, parsed.d);
   }
   const raw = text(value);
