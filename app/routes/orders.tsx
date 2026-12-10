@@ -1,6 +1,6 @@
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
-import { useFetcher, useLoaderData, useRevalidator, useSearchParams } from "react-router";
+import { useFetcher, useLoaderData, useNavigation, useRevalidator, useSearchParams } from "react-router";
 import {
   Alert,
   App as AntdApp,
@@ -18,6 +18,7 @@ import {
   Segmented,
   Select,
   Space,
+  Spin,
   Table,
   Tag,
   Tooltip,
@@ -35,6 +36,7 @@ import {
 } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
 import { dataTable, paginationBase } from "../components/table-layout";
+import { useServerTable } from "../components/crud-hooks";
 import { PageHeader } from "../components/page-header";
 import { OrderTrackingImportDrawer } from "../components/order-tracking-import-drawer";
 import { fail, ok } from "../lib/http.server";
@@ -46,9 +48,11 @@ import { listCollaborationRequests, type CollaborationRequestRow } from "../lib/
 import { listOrgReceivers } from "../lib/order-tracking/receivers.server";
 import { orderCollaborationSettingsView } from "../lib/order-tracking/settings.server";
 import {
-  facetsFromOrders,
   getOrder,
   listOrders,
+  orderFacetsFor,
+  ordersPage,
+  toSummaryRow,
   updateOrderNode,
   type OrderAssigneeOption,
   type OrderEventRow,
@@ -56,7 +60,10 @@ import {
   type OrderMember,
   type OrderNodeRow,
   type OrderRow,
+  type OrderSummaryRow,
 } from "../lib/order-tracking/store.server";
+import type { Paged } from "../lib/paging";
+import { pagingOf } from "../lib/paging";
 import { requireUserOrRedirect } from "../lib/ui.server";
 
 type View = "summary" | "board" | "stuck";
@@ -70,6 +77,15 @@ const DIMENSIONS: Array<{ value: Dimension; label: string }> = [
   { value: "tracker", label: "按跟单员" },
   { value: "month", label: "按交货期月份" },
 ];
+
+/** 看板/卡点视图不使用摘要分页，但仍返回同形状的空页供页面类型统一 */
+const EMPTY_ORDER_PAGE: Paged<OrderSummaryRow> = {
+  rows: [],
+  total: 0,
+  page: 1,
+  size: 20,
+  sort: { key: "factoryDue", direction: "asc" },
+};
 
 const MEMBER_ROLE_LABEL: Record<OrderMember["role"], string> = {
   owner_tracker: "跟单员",
@@ -107,9 +123,13 @@ export async function loader({ request }: { request: Request }) {
     ...(url.searchParams.get("month") ? { month: url.searchParams.get("month")! } : {}),
   };
   const detailId = url.searchParams.get("order");
+  // 详情只查这一单；摘要列表只查当前页（默认 20 条），看板/卡点才需要全量
   const detail = detailId ? getOrder(user, detailId) : null;
   const organizations = user.role === "admin" ? listOrganizations(user).filter((item) => item.status === "active") : [];
-  const orders = listOrders(user, filters);
+  const summary = view === "summary";
+  const summaryPage = summary ? ordersPage(user, filters, pagingOf(url.searchParams, 20)) : null;
+  const allOrders = summary ? [] : listOrders(user, filters);
+  const facets = orderFacetsFor(user, filters);
   const leadership = isLeadershipUser(user);
   const collaboration = orderCollaborationSettingsView();
   const canManageReceivers =
@@ -119,8 +139,9 @@ export async function loader({ request }: { request: Request }) {
     view,
     dim,
     filters,
-    orders,
-    facets: facetsFromOrders(orders),
+    orders: summaryPage ? { ...summaryPage, rows: summaryPage.rows.map(toSummaryRow) } : { ...EMPTY_ORDER_PAGE, total: allOrders.length },
+    allOrders,
+    facets,
     detail,
     organizations: organizations.map((item) => ({ id: item.id, name: item.name })),
     leadership,
@@ -183,6 +204,8 @@ function monthOf(value: string | null): string {
 
 export default function OrdersPage(): React.ReactElement {
   const data = useLoaderData<typeof loader>();
+  const navigation = useNavigation();
+  const busy = navigation.state !== "idle";
   const [params, setParams] = useSearchParams();
   const revalidator = useRevalidator();
   const fetcher = useFetcher<{ ok: boolean; error?: { message?: string } }>();
@@ -194,18 +217,20 @@ export default function OrdersPage(): React.ReactElement {
   const detail = data.detail;
   const me = data.me;
 
+  const FILTER_KEYS = ["q", "customer", "factory", "salespersonId", "trackerId", "orgId", "month"] as const;
   const patchMany = (entries: Array<[string, string | null]>): void => {
     const next = new URLSearchParams(params);
     for (const [key, value] of entries) {
       if (value) next.set(key, value);
       else next.delete(key);
     }
+    // 改筛选或切换视图时回到第 1 页，避免停在不存在的页码上
+    if (entries.some(([key]) => key === "view" || (FILTER_KEYS as readonly string[]).includes(key))) next.delete("page");
     setParams(next, { replace: true });
   };
   const patch = (key: string, value: string | null): void => patchMany([[key, value]]);
   const openOrder = (id: string): void => patch("order", id);
   const closeOrder = (): void => patch("order", null);
-  const FILTER_KEYS = ["q", "customer", "factory", "salespersonId", "trackerId", "orgId", "month"] as const;
   const hasFilters = FILTER_KEYS.some((key) => Boolean(params.get(key)));
   const fromBoard = params.get("from") === "board";
   const clearFilters = (): void =>
@@ -261,7 +286,7 @@ export default function OrdersPage(): React.ReactElement {
             <Button icon={<ReloadOutlined />} onClick={() => revalidator.revalidate()} loading={revalidator.state !== "idle"}>
               刷新
             </Button>
-            <Button icon={<DownloadOutlined />} onClick={() => (window.location.href = exportUrl)} disabled={!data.orders.length}>
+            <Button icon={<DownloadOutlined />} onClick={() => (window.location.href = exportUrl)} disabled={data.orders.total === 0}>
               导出
             </Button>
             {data.canManageReceivers ? (
@@ -302,26 +327,28 @@ export default function OrdersPage(): React.ReactElement {
       />
 
       {data.view === "summary" ? (
-        <SummaryTable orders={data.orders} onOpen={openOrder} showOrg={data.canViewAllOrgs} />
+        <SummaryTable orders={data.orders} onOpen={openOrder} showOrg={data.canViewAllOrgs} busy={busy} />
       ) : data.view === "board" ? (
-        <Board
-          orders={data.orders}
-          dim={data.dim}
-          onOpen={openOrder}
-          onDrill={(key, value) =>
-            patchMany([
-              [key, value],
-              ["view", "summary"],
-              ["from", "board"],
-            ])
-          }
-        />
+        <Spin spinning={busy}>
+          <Board
+            orders={data.allOrders}
+            dim={data.dim}
+            onOpen={openOrder}
+            onDrill={(key, value) =>
+              patchMany([
+                [key, value],
+                ["view", "summary"],
+                ["from", "board"],
+              ])
+            }
+          />
+        </Spin>
       ) : (
-        <StuckTable orders={data.orders} onOpen={openOrder} showOrg={data.canViewAllOrgs} />
+        <StuckTable orders={data.allOrders} onOpen={openOrder} showOrg={data.canViewAllOrgs} busy={busy} />
       )}
 
       <Drawer
-        open={Boolean(orderId && detail)}
+        open={Boolean(orderId)}
         onClose={closeOrder}
         size={920}
         title={detail ? `${detail.order.contract}${detail.order.factory ? ` · ${detail.order.factory}` : ""}` : "订单详情"}
@@ -337,6 +364,12 @@ export default function OrdersPage(): React.ReactElement {
             busy={fetcher.state !== "idle"}
             onSubmit={submitNode}
           />
+        ) : busy ? (
+          <Flex justify="center" align="center" style={{ minHeight: 240 }}>
+            <Spin size="large" description="正在加载订单详情…">
+              <div style={{ width: 200, height: 96 }} />
+            </Spin>
+          </Flex>
         ) : (
           <Empty description="订单不存在或不在你的可见范围" />
         )}
@@ -495,13 +528,16 @@ function SummaryTable({
   orders,
   onOpen,
   showOrg,
+  busy,
 }: {
-  orders: OrderRow[];
+  orders: Paged<OrderSummaryRow>;
   onOpen: (id: string) => void;
   showOrg: boolean;
+  busy: boolean;
 }): React.ReactElement {
-  const columns = useMemo<TableColumnsType<OrderRow>>(() => {
-    const base: TableColumnsType<OrderRow> = [
+  const paging = useServerTable(orders);
+  const columns = useMemo<TableColumnsType<OrderSummaryRow>>(() => {
+    const base: TableColumnsType<OrderSummaryRow> = [
       {
         title: "客户合同号",
         dataIndex: "contract",
@@ -563,7 +599,7 @@ function SummaryTable({
         },
       },
     ];
-    const nodeColumns: TableColumnsType<OrderRow> = ORDER_NODE_CATALOG.map((definition) => ({
+    const nodeColumns: TableColumnsType<OrderSummaryRow> = ORDER_NODE_CATALOG.map((definition) => ({
       title: definition.label,
       key: definition.code,
       width: 96,
@@ -615,11 +651,19 @@ function SummaryTable({
     ];
   }, [onOpen, showOrg]);
 
-  const table = useMemo(() => dataTable<OrderRow>({ columns }), [columns]);
+  const table = useMemo(() => dataTable<OrderSummaryRow>({ columns }), [columns]);
   return (
     <Card>
-      {orders.length ? (
-        <Table<OrderRow> {...table} rowKey="id" size="small" dataSource={orders} pagination={{ ...paginationBase, defaultPageSize: 20 }} />
+      {orders.total ? (
+        <Table<OrderSummaryRow>
+          {...table}
+          rowKey="id"
+          size="small"
+          dataSource={orders.rows}
+          loading={busy}
+          pagination={paging.pagination}
+          onChange={paging.onTableChange}
+        />
       ) : (
         <Empty description="还没有订单。到「任务进展」或右上角「导入跟单表」上传亿星导出的跟单表。" />
       )}
@@ -653,10 +697,12 @@ function StuckTable({
   orders,
   onOpen,
   showOrg,
+  busy,
 }: {
   orders: OrderRow[];
   onOpen: (id: string) => void;
   showOrg: boolean;
+  busy: boolean;
 }): React.ReactElement {
   const rows = useMemo<StuckRow[]>(() => {
     const list: StuckRow[] = [];
@@ -749,7 +795,14 @@ function StuckTable({
           <Tag>{orderCount} 张订单</Tag>
         </Flex>
         {rows.length ? (
-          <Table<StuckRow> {...table} rowKey="key" size="small" dataSource={rows} pagination={{ ...paginationBase, defaultPageSize: 20 }} />
+          <Table<StuckRow>
+            {...table}
+            rowKey="key"
+            size="small"
+            dataSource={rows}
+            loading={busy}
+            pagination={{ ...paginationBase, defaultPageSize: 20 }}
+          />
         ) : (
           <Empty description="暂无逾期或等待前置的节点。" />
         )}

@@ -1,6 +1,6 @@
 import type React from "react";
 import { useState } from "react";
-import { Links, Meta, Outlet, Scripts, ScrollRestoration, useLoaderData, useLocation, useNavigate } from "react-router";
+import { Links, Meta, Outlet, Scripts, ScrollRestoration, useLoaderData, useLocation, useNavigation, useNavigate } from "react-router";
 import {
   App as AntdApp,
   Avatar,
@@ -212,10 +212,17 @@ export default function Root() {
   return (
     <ConfigProvider locale={zhCN} theme={workbenchTheme} componentSize="medium">
       <AntdApp>
+        <RouteProgress />
         {inWorkbench && user ? <AuthenticatedShell user={user} notifications={notifications} memberships={memberships} /> : <Outlet />}
       </AntdApp>
     </ConfigProvider>
   );
+}
+
+/** 全局路由加载进度条：点击侧栏/跳转后在顶部给出即时反馈（数据慢时不至于“点了没反应”） */
+function RouteProgress(): React.ReactElement {
+  const navigation = useNavigation();
+  return <div className={`route-progress${navigation.state !== "idle" ? " is-active" : ""}`} aria-hidden="true" />;
 }
 
 function AuthenticatedShell({

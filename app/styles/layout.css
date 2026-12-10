@@ -235,6 +235,40 @@ body {
   display: inline-flex;
   align-items: center;
 }
+/* 全局路由加载条：导航开始后在页面最顶部轻量提示，完成/取消后淡出 */
+.route-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 2000;
+  width: 0;
+  height: 2px;
+  background: #1677ff;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    width 0.2s ease,
+    opacity 0.25s ease;
+}
+.route-progress.is-active {
+  opacity: 1;
+  animation: route-progress 6s cubic-bezier(0.08, 0.82, 0.17, 1) forwards;
+}
+@keyframes route-progress {
+  0% {
+    width: 0;
+  }
+  20% {
+    width: 28%;
+  }
+  60% {
+    width: 62%;
+  }
+  100% {
+    width: 88%;
+  }
+}
+
 /* 顶栏右侧操作区：无论左侧是否还有内容，都固定右对齐 */
 .header-actions {
   flex-shrink: 0;

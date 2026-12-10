@@ -11,12 +11,16 @@
 新增 `test/db/membership-migration.test.ts` 覆盖成员关系回填、`active_org_id`、申请唯一索引放宽和跟单组组织维度。
 
 本次同时通过：`npm run lint`（218 文件，0 warning / 0 error）、`npm run typecheck`、`npm test`
-（数据层 42 + WebDAV 13 + API 契约 451 + 认证 26 + SSR 冒烟 208，全部通过）、`npm run build`、
+（数据层 42 + WebDAV 13 + API 契约 452 + 认证 26 + SSR 冒烟 208，全部通过）、`npm run build`、
 `npx antd lint app`（170 文件 No issues found）、`npx prettier --check . --end-of-line auto`。
 P2/P3 已实现：会话按成员表解析当前组织与角色，`POST /api/session/org`，顶部组织切换器；组织成员列表、角色、
 邀请与移出改为按成员关系计算，管理员/组织管理者可把已在其它组织的账号拉进本组织（一人可多组织），
 管理者的跨组织操作仍 404。修复了「移出成员后仍出现在设置页成员列表」的问题（分页查询漏过滤 `ended_at`），
 并补了 SSR 冒烟断言。自助多组织申请、账号总览组织标签与管理员的按组织查看仍待做。
+
+订单摘要列表已改为服务端分页（默认 20 条/页）、只加载当页节点，详情改为单订单查询；用线上同数据实测：
+`/orders.data` 2.58MB → **85KB**，`/api/orders` 4.49MB → **273KB**（本机未压缩）。前端同时增加全局路由进度条、
+表格 loading 与详情加载动画。
 详见 [MULTI_ORG_MEMBERSHIP.md](./MULTI_ORG_MEMBERSHIP.md)。
 
 ## 最近门禁验证（2026-11-05）
@@ -67,7 +71,7 @@ Jenkins 在提交 `20bfb7a` 的静态检查阶段因 `ACCOUNTS_AND_ORGS.md` 和 
 | 类型检查         | `npm run typecheck`                                                      | server + tools + app + test 四个 tsconfig                                                                                                     |
 | Lint             | `npm run lint` / `npm run lint:fix`                                      | oxlint，门禁 0 warning / 0 error                                                                                                              |
 | 格式化           | `npm run format` / `npm run format:check`                                | Prettier，全量或只检查漂移                                                                                                                    |
-| 契约快照录制     | `npm run contract:capture`                                               | 黑盒跑 451 条用例，写入 `test/contract/golden/`（**先 `npm run build`**；自动拉起假 WebDAV）                                                  |
+| 契约快照录制     | `npm run contract:capture`                                               | 黑盒跑 452 条用例，写入 `test/contract/golden/`（**先 `npm run build`**；自动拉起假 WebDAV）                                                  |
 | 契约回放比对     | `npm run contract:compare`                                               | 默认自己拉起 `npm run serve` + 夹具库 + 假 WebDAV，逐条比对                                                                                   |
 | antd 用法检查    | `npx antd lint app`                                                      | **提交前必跑**：废弃用法 / a11y / 性能                                                                                                        |
 | antd API 查询    | `npx antd info` / `demo` / `doc <组件>`                                  | 写 antd 代码前先查，禁止凭记忆写 v6 API                                                                                                       |
@@ -119,7 +123,7 @@ Nginx 终止 TLS 后，`react-router-serve` 会将页面 action 的请求 URL �
 - **改 API**：同步更新 `ARCHITECTURE.md` 的端点清单，并在 `tools/contract/cases.ts` 补对应用例、重新 `contract:capture` 录制 golden。
 - **改配置/命令**：同步更新本文「命令速查」与根 `README.md`。
 - **交付前四件套**：`npm run lint`（0 warning / 0 error）、`npm run typecheck`、`npm test`（562 项全绿）、`npm run build` 全绿，另跑 `npm run format:check` 与 `npx antd lint app`，并把结果写回本文状态快照。
-- **契约门禁（长期有效）**：任何改动端点或数据层的提交，都必须让 `npm run contract:compare` 保持 **451** 条 100% 一致；不一致时不允许提交，除非是**有意**的行为变更并同步重新 capture。
+- **契约门禁（长期有效）**：任何改动端点或数据层的提交，都必须让 `npm run contract:compare` 保持 **452** 条 100% 一致；不一致时不允许提交，除非是**有意**的行为变更并同步重新 capture。
 - **改端点行为时**：先改代码 → 跑 `contract:compare` 看差异 → 确认是预期变更后 `contract:capture` 重新录制 → 在提交信息里说明行为变更点。
 - **周报正文只写 NAS（D-46）**：改周报的提交 / 存储 / 下载前先读 `REPORTS_WEBDAV.md`；契约与 SSR 冒烟的「远端」是
   `tools/webdav/fake-server.ts`（由 `contract:*` 与 `smoke:ui` 自动拉起并通过 `WEBDAV_URL` 注入），**不要**为了跑通用例给夹具开本地落盘后门。
