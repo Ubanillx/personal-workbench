@@ -93,6 +93,8 @@ const PAGE_MARKERS: Record<string, string[]> = {
   "/calendar": ["周日", "点击日期空白处", "上个月"],
   // 夹具库没有订单：页面骨架必须完整渲染，并给出「去导入」的空态
   "/orders": ["跟单推进", "汇总表", "导入跟单表", "还没有订单"],
+  // 夹具库没有样品：产品部页面骨架与导入入口必须存在
+  "/samples": ["样品跟进", "导入样品表", "还没有样品"],
   "/tasks": [
     "逾期任务",
     "待验收任务",
@@ -117,7 +119,7 @@ const PAGE_MARKERS: Record<string, string[]> = {
   "/files": ["报价单模板", "添加文件", "搜索文件名称或路径", "所属组织"],
 };
 
-const DEFAULT_PAGES = "/tasks,/orders,/calendar,/todos,/notes,/reports,/settings,/files";
+const DEFAULT_PAGES = "/tasks,/orders,/samples,/calendar,/todos,/notes,/reports,/settings,/files";
 
 async function main(): Promise<void> {
   const baseUrlArg = argValue("--base-url", "");

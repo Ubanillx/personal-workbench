@@ -16,6 +16,7 @@ export type ParsedSalesOrder = {
   poNo: string;
   salespersonName: string;
   customerName: string;
+  itemNo: string;
   paymentTerms: string;
   factory: string;
   factoryContractNo: string;
@@ -256,6 +257,7 @@ function parseWithHeader(sheetName: string, grid: unknown[][], header: HeaderLay
       poNo: text(cell("po_no")),
       salespersonName: text(cell("salesperson_name")),
       customerName: text(cell("customer_name")),
+      itemNo: text(cell("item_no")),
       paymentTerms: text(cell("payment_terms")),
       factory: text(cell("factory")),
       factoryContractNo: text(cell("factory_contract_no")),

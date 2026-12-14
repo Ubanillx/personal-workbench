@@ -102,14 +102,15 @@ Nginx 终止 TLS 后，`react-router-serve` 会将页面 action 的请求 URL �
 | `TODO.md`                       | 待办清单（P0–P3 + 验收标准）                                               | 开工前挑一项；完成后勾掉并写明日期                        |
 | `PLAN.md`                       | 路线选择、里程碑、决策记录、风险                                           | 改方向、做取舍时                                          |
 | `TECH_DEBT.md`                  | 技术债登记 + 旧 BUG_LIST 复核结论                                          | 还债时；每季度体检时                                      |
-| `ARCHITECTURE.md`               | 目录架构、模块职责、请求链路、68 端点                                      | 改代码结构、加接口时                                      |
-| `DATA_MODEL.md`                 | 19 张表、状态机、迁移机制、备份恢复                                        | 动数据库、动迁移时                                        |
+| `ARCHITECTURE.md`               | 目录架构、模块职责、请求链路、72 端点                                      | 改代码结构、加接口时                                      |
+| `DATA_MODEL.md`                 | 24 张表、状态机、迁移机制、备份恢复                                        | 动数据库、动迁移时                                        |
 | `CODE_STYLE.md`                 | TS 约束、oxlint 规则、Prettier、抑制规范                                   | 写代码前；加规则、遇误报时                                |
 | `FULLSTACK_MIGRATION.md`        | 全栈迁移（React Router 8）阶段、决策、回退                                 | 迁移期间的主线文档；每阶段结束都要更新                    |
 | `ACCOUNTS_AND_ORGS.md`          | 账号密码 + 多组织改造（D-18…D-42）、权限矩阵、A–E 阶段                     | 改造主线文档（已收尾）；改认证/权限/组织前必读            |
 | `MULTI_ORG_MEMBERSHIP.md`       | 一人多组织：成员关系表、每组织角色、当前组织切换（**P1/P2 已实现**）       | 实现多组织归属前必读；实现时同步回写 ACCOUNTS_AND_ORGS.md |
 | `WEBDAV.md`                     | 「重要文件」的 WebDAV 接入：配置、结构、边界、取舍                         | 动远端文件/上传链路前必读（D-41）                         |
 | `REPORTS_WEBDAV.md`             | 周报/总结正文改存 WebDAV：冻结点、命名、配置、迁移、回滚                   | **已实现（D-46）**；改周报提交/存储/下载前必读            |
+| `SAMPLE_TRACKING.md`            | 产品部样品跟进：货号关联、节点勾选即同步跟单、通知与权限（迁移 035）       | 改样品表或订单联动前必读                                  |
 | `../../deploy/README-DEPLOY.md` | 部署与 CI/CD：目标机布局、Jenkins 配置、首次接入、回滚边界、排障、安全清单 | 上线、改部署脚本、出事回滚前必读                          |
 | `../../Jenkinsfile`             | 流水线本身（构建/测试/打包/发布/回滚参数）                                 | 改流水线阶段或目标机时                                    |
 

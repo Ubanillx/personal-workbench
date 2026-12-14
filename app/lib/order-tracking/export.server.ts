@@ -47,6 +47,8 @@ export async function orderTrackingTemplateWorkbook(): Promise<{ buffer: Buffer;
   for (const line of [
     "1. 第 1 行是分组表头、第 2 行是字段名，请从第 3 行开始逐单填写，不要改动前两行。",
     "2. 客户合同号必填；同一客户合同号对应多个工厂时，请分别填写工厂合同号（没有工厂合同号时填工厂名）。",
+    "2.1 货号选填：填写后会自动关联产品部《样品跟进流程》里的同货号样品，产品部完成节点后跟单推进会直接显示完成。",
+    "2.2 没有货号或货号未匹配到样品时，可在导入预检里手动选择一张未关联样品：无货号会回填样品货号，有货号可选择是否替换。",
     "3. 日期统一填写 YYYY-MM-DD（工厂合同交货期、客户合同ETD、验货日期、计划船期）。",
     "4. 流程节点列：留空 = 待办；填 y = 已完成；填其他文字 = 已完成，并把文字作为备注。",
     "5. 销售员请填写本组织账号的姓名：匹配后该账号可只读查看整单进度与卡点；不匹配不影响导入。",
@@ -113,6 +115,7 @@ function exportRow(order: OrderRow): Array<string | number> {
     order.factoryDue ?? "",
     order.customerEtd ?? "",
     order.specialOps,
+    order.itemNo,
   ];
   const nodeMap = new Map(order.nodes.map((node) => [node.code, node]));
   for (const definition of ORDER_NODE_CATALOG) {

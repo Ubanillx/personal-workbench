@@ -56,6 +56,7 @@ export type OrderRow = {
   salespersonId: string | null;
   salespersonName: string;
   customerName: string;
+  itemNo: string;
   paymentTerms: string;
   factory: string;
   factoryContractNo: string;
@@ -126,7 +127,7 @@ export function isSameOrg(user: User, orgId: string): boolean {
 /* ------------------------------------------------------------------ 查询 */
 
 const ORDER_COLUMNS = `o.id AS id, o.org_id AS orgId, org.name AS orgName, o.created_by AS createdBy, t.name AS trackerName,
-  o.customer_contract_no AS contract, o.po_no AS poNo,
+  o.customer_contract_no AS contract, o.po_no AS poNo, o.item_no AS itemNo,
   o.salesperson_id AS salespersonId, o.salesperson_name AS salespersonName, o.customer_name AS customerName,
   o.payment_terms AS paymentTerms, o.factory AS factory, o.factory_contract_no AS factoryContractNo,
   o.factory_contract_due AS factoryDue, o.customer_contract_etd AS customerEtd, o.special_ops AS specialOps,
@@ -136,9 +137,11 @@ function filterClause(filters: OrderFilters): { clause: string; params: unknown[
   const clauses: string[] = [];
   const params: unknown[] = [];
   if (filters.q) {
-    clauses.push("(o.customer_contract_no LIKE ? OR o.factory_contract_no LIKE ? OR o.po_no LIKE ? OR o.customer_name LIKE ?)");
+    clauses.push(
+      "(o.customer_contract_no LIKE ? OR o.factory_contract_no LIKE ? OR o.po_no LIKE ? OR o.customer_name LIKE ? OR o.item_no LIKE ?)",
+    );
     const like = `%${filters.q}%`;
-    params.push(like, like, like, like);
+    params.push(like, like, like, like, like);
   }
   if (filters.customer) {
     clauses.push("o.customer_name=?");
@@ -283,6 +286,7 @@ function mapOrderRows(found: Record<string, unknown>[], user: User): OrderRow[] 
       salespersonId: row.salespersonId === null || row.salespersonId === undefined ? null : String(row.salespersonId),
       salespersonName: String(row.salespersonName ?? ""),
       customerName: String(row.customerName ?? ""),
+      itemNo: String(row.itemNo ?? ""),
       // 跨组织协作方看不到付款方式与特殊操作
       paymentTerms: crossOrg ? "" : String(row.paymentTerms ?? ""),
       factory: String(row.factory ?? ""),

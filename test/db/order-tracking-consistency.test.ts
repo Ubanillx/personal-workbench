@@ -9,6 +9,7 @@ import { db, type User } from "../../app/lib/db.server";
 import { importOrderTracking, previewOrderImport, type ImportResult } from "../../app/lib/order-tracking/import.server";
 import { updateOrderNode } from "../../app/lib/order-tracking/store.server";
 import { ORDER_FIELD_DEFINITIONS, ORDER_NODE_CATALOG } from "../../app/lib/order-tracking/catalog";
+import { listSamples, linkSampleToOrder } from "../../app/lib/sample-tracking/store.server";
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "workbench-order-tracking-"));
 const databasePath = path.join(directory, "workbench.sqlite");
@@ -205,4 +206,109 @@ test("协作部门管理者只能改派到本部门成员，不能改到订单�
   assert.equal(row.assigneeId, currentReceiver.id, "被拒绝的改派不能改变责任人");
 
   assert.equal(target(otherReceiver.id).ok, true, "改派给本部门接收人应成功");
+});
+
+test("是否需要线验由同货号工厂交期最早的首单驱动", () => {
+  const productOrg = seedOrg("线验产品部");
+  const salesOrg = seedOrg("线验销售部");
+  const productUser = seedUser("线验产品", "member", productOrg);
+  const tracker = seedUser("线验跟单", "member", salesOrg);
+  const stamp = new Date().toISOString();
+  const sampleId = `sample-${++seq}`;
+  database
+    .prepare("INSERT INTO sample_products(id,org_id,item_no,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?)")
+    .run(sampleId, productOrg, "LY-001", productUser.id, stamp, stamp);
+  database
+    .prepare("INSERT INTO sample_nodes(id,sample_id,node_code,node_name,seq,status,source_kind,updated_at) VALUES(?,?,?,?,?,?,'mark',?)")
+    .run(`node-${++seq}`, sampleId, "line_inspection", "是否需要线验", 12, "pending", stamp);
+
+  const seedLinkedOrder = (contract: string, factoryDue: string): string => {
+    const orderId = seedOrder(salesOrg, tracker.id, contract, "工厂 HY", `F-${contract}`);
+    database.prepare("UPDATE sales_orders SET factory_contract_due=? WHERE id=?").run(factoryDue, orderId);
+    database
+      .prepare(
+        `INSERT INTO order_nodes(id,order_id,node_code,node_name,seq,department,status,is_mounted,updated_at)
+         VALUES(?,?,'line_inspection','是否线验',11,'sales','pending',1,?)`,
+      )
+      .run(`node-${++seq}`, orderId, stamp);
+    database
+      .prepare("INSERT INTO sample_order_links(sample_id,order_id,source,matched_at) VALUES(?,?,'item_no',?)")
+      .run(sampleId, orderId, stamp);
+    return orderId;
+  };
+  const earlyOrder = seedLinkedOrder("LY-EARLY", "2026-12-01");
+  seedLinkedOrder("LY-LATE", "2027-02-01");
+
+  const lineNode = () => listSamples(productUser, { sampleId })[0]!.nodes.find((node) => node.code === "line_inspection")!;
+  assert.equal(lineNode().status, "pending");
+  assert.match(lineNode().remark, /^需要（首单线验未完成）/u);
+
+  database.prepare("UPDATE order_nodes SET status='done' WHERE order_id=? AND node_code='line_inspection'").run(earlyOrder);
+  assert.equal(lineNode().status, "skipped", "首单线验完成后样品节点应跳过");
+  assert.match(lineNode().remark, /^不需要（首单线验已完成/u);
+});
+
+test("导入跟单表可手动选择未关联样品，无货号时回填样品货号", async () => {
+  const productOrg = seedOrg("手动关联产品部");
+  const salesOrg = seedOrg("手动关联销售部");
+  const productUser = seedUser("手动关联产品", "member", productOrg);
+  const tracker = seedUser("手动关联跟单", "member", salesOrg);
+  const stamp = new Date().toISOString();
+  const sampleId = `sample-${++seq}`;
+  database
+    .prepare("INSERT INTO sample_products(id,org_id,item_no,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?)")
+    .run(sampleId, productOrg, "MANUAL-001", productUser.id, stamp, stamp);
+  database
+    .prepare("INSERT INTO sample_nodes(id,sample_id,node_code,node_name,seq,status,source_kind,updated_at) VALUES(?,?,?,?,?,?,'mark',?)")
+    .run(`node-${++seq}`, sampleId, "quote_docs", "报价资料是否提供", 1, "pending", stamp);
+
+  const buffer = await seedWorkbook([{ contract: "MAN-1", factory: "工厂 M", factoryContractNo: "F-MAN" }]);
+  const outcome = importOrderTracking(tracker, buffer, "manual.xlsx", salesOrg, new Map([[3, { sampleId, replaceItemNo: false }]]));
+  assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.message);
+  if (!outcome.ok) return;
+  const result = outcome.data as ImportResult;
+  assert.equal(result.manualLinks, 1);
+  assert.equal(result.unlinkedRows.length, 0);
+
+  const order = database.prepare("SELECT id, item_no AS itemNo FROM sales_orders WHERE customer_contract_no='MAN-1'").get() as {
+    id: string;
+    itemNo: string;
+  };
+  assert.equal(order.itemNo, "MANUAL-001", "没有货号时应回填样品货号");
+  const link = database.prepare("SELECT source FROM sample_order_links WHERE sample_id=? AND order_id=?").get(sampleId, order.id) as
+    { source: string } | undefined;
+  assert.ok(link, "手动选择的样品应关联到订单");
+});
+
+test("无货号订单可在详情里补关联未关联样品，并回填货号", () => {
+  const productOrg = seedOrg("详情关联产品部");
+  const salesOrg = seedOrg("详情关联销售部");
+  const productUser = seedUser("详情关联产品", "member", productOrg);
+  const tracker = seedUser("详情关联跟单", "member", salesOrg);
+  const stamp = new Date().toISOString();
+  const sampleId = `sample-${++seq}`;
+  database
+    .prepare("INSERT INTO sample_products(id,org_id,item_no,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?)")
+    .run(sampleId, productOrg, "DETAIL-001", productUser.id, stamp, stamp);
+  database
+    .prepare("INSERT INTO sample_nodes(id,sample_id,node_code,node_name,seq,status,source_kind,updated_at) VALUES(?,?,?,?,?,?,'mark',?)")
+    .run(`node-${++seq}`, sampleId, "quote_docs", "报价资料是否提供", 1, "pending", stamp);
+
+  const orderId = seedOrder(salesOrg, tracker.id, "DETAIL-ORDER", "工厂 D", "F-DETAIL");
+  const linked = linkSampleToOrder(tracker, orderId, sampleId);
+  assert.equal(linked.ok, true, linked.ok ? "" : linked.message);
+  const order = database.prepare("SELECT item_no AS itemNo FROM sales_orders WHERE id=?").get(orderId) as { itemNo: string };
+  assert.equal(order.itemNo, "DETAIL-001");
+  const link = database.prepare("SELECT source FROM sample_order_links WHERE sample_id=? AND order_id=?").get(sampleId, orderId) as
+    { source: string } | undefined;
+  assert.ok(link, "详情补关联应写入 sample_order_links");
+
+  const again = linkSampleToOrder(tracker, orderId, sampleId);
+  assert.equal(again.ok, false, "已有货号后不再允许手动补关联");
+
+  const secondOrder = seedOrder(salesOrg, tracker.id, "DETAIL-ORDER-2", "工厂 D2", "F-DETAIL-2");
+  const reused = linkSampleToOrder(tracker, secondOrder, sampleId);
+  assert.equal(reused.ok, true, reused.ok ? "" : reused.message);
+  const linkCount = database.prepare("SELECT COUNT(*) AS n FROM sample_order_links WHERE sample_id=?").get(sampleId) as { n: number };
+  assert.equal(linkCount.n, 2, "同一张样品可以继续关联其他无货号订单");
 });

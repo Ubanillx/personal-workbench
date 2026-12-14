@@ -6,10 +6,16 @@ import { createCollaborationRequest } from "./collaboration-requests.server";
 import { parseOrderTrackingWorkbook, type OrderParseResult, type ParsedOrderNode, type ParsedOrderRow } from "./parse.server";
 import { ensureOrderNodeRules, recomputeOrderDueDates } from "./rule-store.server";
 import { orderCollaborationSettings } from "./settings.server";
+import { syncSampleLinksForOrder, sampleLinkCandidates, type SampleLinkCandidate } from "../sample-tracking/store.server";
 
 const BATCH_SIZE = 50;
 
 export type ImportFailure = { row: number; reasons: string[] };
+
+/** 导入确认时由前端逐行提交的样品选择；replaceItemNo 只在订单已有不同货号时需要 */
+export type ManualSampleLink = { sampleId: string; replaceItemNo: boolean };
+
+export type UnlinkedImportRow = { row: number; contract: string; factory: string; reason: string };
 
 export type ImportPreviewRow = {
   row: number;
@@ -19,6 +25,9 @@ export type ImportPreviewRow = {
   /** 销售员是否匹配到本组织账号（匹配后作为只读监督归属） */
   salespersonMatched: boolean;
   customer: string;
+  itemNo: string;
+  /** 同货号已有样品的数量：大于 0 时确认导入会自动关联 */
+  matchedSampleCount: number;
   factoryDue: string | null;
   customerEtd: string | null;
   nodesDone: number;
@@ -42,6 +51,8 @@ export type ImportPreview = {
   autoApprove: boolean;
   rows: ImportPreviewRow[];
   failures: ImportFailure[];
+  /** 全部启用组织的样品候选（含已关联的，支持一货多单），供没有自动匹配的行手动选择 */
+  sampleCandidates: SampleLinkCandidate[];
 };
 
 export type ImportResult = {
@@ -54,6 +65,10 @@ export type ImportResult = {
   updatedOrders: number;
   /** 同合同+工厂已在其他组织存在：不复制订单，只提交协作申请 */
   collaborationRequests: number;
+  /** 本次通过手动选择建立的样品关联数量 */
+  manualLinks: number;
+  /** 没有自动匹配、也没有手动选择样品的行 */
+  unlinkedRows: UnlinkedImportRow[];
   failures: ImportFailure[];
   warnings: string[];
   duplicateFile: boolean;
@@ -112,8 +127,21 @@ export function previewOrderImport(user: User, buffer: Buffer, orgIdInput: strin
   }
   const people = salespersonIndex(org.orgId);
   const autoApprove = !orderCollaborationSettings().requireReview;
+  const itemNos = [...new Set(parsed.rows.map((row) => row.order.itemNo).filter(Boolean))];
+  const matchedByItem = new Map<string, number>();
+  if (itemNos.length) {
+    for (const row of rows<{ itemNo: string; n: number }>(
+      db(),
+      `SELECT item_no AS itemNo, COUNT(*) AS n FROM sample_products
+        WHERE item_no IN (${itemNos.map(() => "?").join(",")}) GROUP BY item_no`,
+      ...itemNos,
+    )) {
+      matchedByItem.set(String(row.itemNo), Number(row.n));
+    }
+  }
   const rowsOut: ImportPreviewRow[] = parsed.rows.map((row) => {
     const conflict = row.errors.length ? null : findOtherUsersOrder(row, user.id);
+    const matchedSampleCount = row.order.itemNo ? (matchedByItem.get(row.order.itemNo) ?? 0) : 0;
     return {
       row: row.row,
       contract: row.order.customerContractNo,
@@ -121,6 +149,8 @@ export function previewOrderImport(user: User, buffer: Buffer, orgIdInput: strin
       salesperson: row.order.salespersonName,
       salespersonMatched: Boolean(row.order.salespersonName) && people.has(row.order.salespersonName),
       customer: row.order.customerName,
+      itemNo: row.order.itemNo,
+      matchedSampleCount,
       factoryDue: row.order.factoryContractDue,
       customerEtd: row.order.customerContractEtd,
       nodesDone: row.nodes.filter((node) => node.status === "done").length,
@@ -129,6 +159,8 @@ export function previewOrderImport(user: User, buffer: Buffer, orgIdInput: strin
       errors: row.errors,
       warnings: [
         ...row.warnings,
+        ...(row.order.itemNo && !matchedSampleCount ? ["货号未匹配到产品部样品，可在确认前手动选择一张样品"] : []),
+        ...(!row.order.itemNo ? ["未填写货号，可在确认前手动选择一张样品（已关联过的也可继续选择）"] : []),
         ...(row.order.salespersonName && !people.has(row.order.salespersonName)
           ? [`销售员「${row.order.salespersonName}」未匹配到本组织账号，无法关联监督归属（节点仍默认由跟单员负责）`]
           : []),
@@ -157,6 +189,7 @@ export function previewOrderImport(user: User, buffer: Buffer, orgIdInput: strin
       autoApprove,
       rows: rowsOut,
       failures,
+      sampleCandidates: sampleLinkCandidates(),
     },
   };
 }
@@ -236,13 +269,15 @@ function upsertOrder(
     run(
       database,
       `UPDATE sales_orders SET po_no=?, salesperson_name=?, salesperson_id=COALESCE(?, salesperson_id),
-              customer_name=?, payment_terms=?, factory=?, factory_contract_no=?, factory_contract_due=?,
+              customer_name=?, item_no=CASE WHEN ?<>'' THEN ? ELSE item_no END, payment_terms=?, factory=?, factory_contract_no=?, factory_contract_due=?,
               customer_contract_etd=?, special_ops=?, source_file=?, source_sheet=?, source_row=?, import_batch_id=?, updated_at=?
         WHERE id=?`,
       row.order.poNo,
       row.order.salespersonName,
       salesperson?.id ?? null,
       row.order.customerName,
+      row.order.itemNo,
+      row.order.itemNo,
       row.order.paymentTerms,
       row.order.factory,
       row.order.factoryContractNo,
@@ -262,9 +297,9 @@ function upsertOrder(
   run(
     database,
     `INSERT INTO sales_orders(id,org_id,customer_contract_no,po_no,salesperson_name,salesperson_id,customer_name,
-            payment_terms,factory,factory_contract_no,factory_contract_due,customer_contract_etd,special_ops,
+            item_no,payment_terms,factory,factory_contract_no,factory_contract_due,customer_contract_etd,special_ops,
             progress_percent,source_file,source_sheet,source_row,import_batch_id,created_by,created_at,updated_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     id,
     orgId,
     row.order.customerContractNo,
@@ -272,6 +307,7 @@ function upsertOrder(
     row.order.salespersonName,
     salesperson?.id ?? null,
     row.order.customerName,
+    row.order.itemNo,
     row.order.paymentTerms,
     row.order.factory,
     row.order.factoryContractNo,
@@ -431,7 +467,13 @@ function recompute(database = db(), orderId: string): void {
   );
 }
 
-export function importOrderTracking(user: User, buffer: Buffer, fileName: string, orgIdInput: string): ImportOutcome {
+export function importOrderTracking(
+  user: User,
+  buffer: Buffer,
+  fileName: string,
+  orgIdInput: string,
+  sampleLinks?: Map<number, ManualSampleLink>,
+): ImportOutcome {
   const org = resolveImportOrg(user, orgIdInput);
   if ("error" in org) return org.error;
   const parsed = parseOrderTrackingWorkbook(buffer);
@@ -441,6 +483,33 @@ export function importOrderTracking(user: User, buffer: Buffer, fileName: string
   const database = db();
   ensureOrderNodeRules(org.orgId);
   const people = salespersonIndex(org.orgId);
+
+  // 手动选择的样品先整体校验：行号对应文件行，样品必须存在且所属组织未解散
+  const selectedIds = [...new Set([...(sampleLinks?.values() ?? [])].map((item) => item.sampleId))];
+  const selectedSamples = new Map<string, { id: string; itemNo: string }>();
+  if (selectedIds.length) {
+    for (const row of rows<{ id: string; itemNo: string; orgId: string; orgStatus: string }>(
+      database,
+      `SELECT s.id AS id, s.item_no AS itemNo, s.org_id AS orgId, org.status AS orgStatus
+         FROM sample_products s JOIN organizations org ON org.id = s.org_id
+        WHERE s.id IN (${selectedIds.map(() => "?").join(",")})`,
+      ...selectedIds,
+    )) {
+      if (String(row.orgStatus) !== "active") continue;
+      selectedSamples.set(String(row.id), { id: String(row.id), itemNo: String(row.itemNo) });
+    }
+    for (const [rowNumber, selection] of sampleLinks ?? []) {
+      if (!selectedSamples.has(selection.sampleId)) {
+        return {
+          ok: false,
+          code: "VALIDATION_ERROR",
+          message: `第 ${rowNumber} 行选择的样品不存在或所属组织已解散，请重新选择`,
+          status: 400,
+        };
+      }
+    }
+  }
+
   const batchId = randomUUID();
   const fileHash = hash(buffer.toString("base64"));
   const stamp = now();
@@ -472,8 +541,10 @@ export function importOrderTracking(user: User, buffer: Buffer, fileName: string
   const importable = parsed.rows.filter((row) => !row.errors.length);
   let createdOrders = 0;
   let updatedOrders = 0;
-  let successRows = 0;
+  let successfulRows = 0;
   let collaborationRequests = 0;
+  let manualLinks = 0;
+  const unlinkedRows: UnlinkedImportRow[] = [];
   const warnings = [...parsed.warnings];
 
   for (let start = 0; start < importable.length; start += BATCH_SIZE) {
@@ -503,6 +574,34 @@ export function importOrderTracking(user: User, buffer: Buffer, fileName: string
         const order = upsertOrder(user, org.orgId, batchId, fileName, parsed.sheetName, row, people);
         if (order.created) batchCreated += 1;
         else batchUpdated += 1;
+        // 货号是样品表与跟单表的关联媒介：导入后立即建立/刷新关联
+        let autoLinked = syncSampleLinksForOrder(database, order.id, row.order.itemNo) > 0;
+        const selection = sampleLinks?.get(row.row);
+        if (selection) {
+          const sample = selectedSamples.get(selection.sampleId)!;
+          // 无货号直接回填；有货号时只有导入人明确选择「替换」才改，否则保留原货号
+          const nextItemNo = !row.order.itemNo || selection.replaceItemNo ? sample.itemNo : row.order.itemNo;
+          if (nextItemNo !== row.order.itemNo) {
+            run(database, "UPDATE sales_orders SET item_no=?, updated_at=? WHERE id=?", nextItemNo, stamp, order.id);
+            autoLinked = syncSampleLinksForOrder(database, order.id, nextItemNo) > 0;
+          }
+          run(database, "DELETE FROM sample_order_links WHERE order_id=? AND source='manual'", order.id);
+          run(
+            database,
+            "INSERT OR IGNORE INTO sample_order_links(sample_id,order_id,source,matched_at) VALUES(?,?,'manual',?)",
+            sample.id,
+            order.id,
+            stamp,
+          );
+          manualLinks += 1;
+        } else if (!autoLinked) {
+          unlinkedRows.push({
+            row: row.row,
+            contract: row.order.customerContractNo,
+            factory: row.order.factory,
+            reason: row.order.itemNo ? "货号未匹配到产品部样品" : "未填写货号且未选择样品",
+          });
+        }
         const writes = nodeWrites(row);
         // 节点责任人默认是跟单员（导入人），不是销售员
         for (const write of writes) {
@@ -517,7 +616,7 @@ export function importOrderTracking(user: User, buffer: Buffer, fileName: string
       database.exec("RELEASE order_import_batch");
       createdOrders += batchCreated;
       updatedOrders += batchUpdated;
-      successRows += batchSuccess;
+      successfulRows += batchSuccess;
     } catch (error) {
       database.exec("ROLLBACK TO order_import_batch; RELEASE order_import_batch");
       const reason = error instanceof Error ? error.message : "写入失败";
@@ -528,7 +627,7 @@ export function importOrderTracking(user: User, buffer: Buffer, fileName: string
   run(
     database,
     "UPDATE order_import_batches SET success_rows=?, failed_rows=?, created_orders=?, updated_orders=?, failure_json=? WHERE id=?",
-    successRows,
+    successfulRows,
     failures.length,
     createdOrders,
     updatedOrders,
@@ -542,11 +641,13 @@ export function importOrderTracking(user: User, buffer: Buffer, fileName: string
       batchId,
       sheetName: parsed.sheetName,
       totalRows: parsed.totalRows,
-      successRows,
+      successRows: successfulRows,
       failedRows: failures.length,
       createdOrders,
       updatedOrders,
       collaborationRequests,
+      manualLinks,
+      unlinkedRows,
       failures,
       warnings: [...warnings, ...(duplicateFile ? ["该文件之前导入过，本次按「只补不回退」更新"] : [])],
       duplicateFile,

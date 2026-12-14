@@ -101,32 +101,48 @@ P2 起 `sessionUser` 用成员表覆盖当前组织与角色（`POST /api/sessio
 
 ### 销售跟单（13，迁移 025 / 026 / 028 / 030 / 032）
 
-| 表                             | 关键字段                                                                                                                     | 说明                                                                                                             |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `sales_orders`                 | `org_id`, `customer_contract_no`, `factory_contract_no`, `factory_contract_due`, `customer_contract_etd`, `progress_percent` | 订单头：10 个订单信息字段原样落库；业务唯一键 `(org_id, 客户合同号, COALESCE(NULLIF(工厂合同号, ''), 工厂, ''))` |
-| `order_nodes`                  | `order_id`, `node_code`, `status`, `assignee_id`, `due_date`, `completed_at`, `completed_by`, `remark`                       | 27 个销售节点 + 2 个产品部挂载位；四元结构 = 节点 + 状态 + 完成时间 + 责任人                                     |
-| `order_node_rules`             | `org_id`, `node_code`, `anchor`, `lead_days`, `anchor_node_code`, `day_type`, `dependency_codes`                             | 按组织的节点时效与串行依赖；锚点为交期 / 订单导入日 / 验货日期 / 上游节点完成日，行内空值回退代码目录默认值      |
-| `order_node_events`            | `order_id`, `node_id`, `action`, `from_status`, `to_status`, `actor_id`, `created_at`                                        | 完成 / 重开 / 不适用 / 恢复 / 改派 / 挂载 / 导入的审计流水                                                       |
-| `order_import_batches`         | `file_sha256`, `total_rows`, `success_rows`, `failed_rows`, `failure_json`                                                   | 每次导入的批次结果与失败行明细                                                                                   |
-| `order_team_members`           | `(org_id, supervisor_id, member_id)`                                                                                         | 跟单组上下级关系；034 起按组织隔离（当前代码不读这层关系）                                                       |
-| `order_reminder_reads`         | `(user_id, reminder_key)`, `read_at`                                                                                         | 跟单到期提醒的已读状态；key 带当天日期，点掉只压当天                                                             |
-| `order_reminder_policies`      | `(org_id, node_code)`, `enabled`, `offsets`(JSON 天数数组), `push`, `updated_by`                                             | 按组织 + 节点类型的提醒日与推送开关；无行时用内置默认（交期 7/3/1/0，节点 3/1/0）                                |
-| `order_reminder_deliveries`    | `(recipient_id, reminder_key, day)`, `created_at`                                                                            | 到期提醒推送去重；同一人同一条提醒同一天只发一次，重复扫描不刷屏                                                 |
-| `collaboration_receivers`      | `(org_id, user_id)`, `active`, `created_by`                                                                                  | 产品部门维护的协作接收人名单；接收人模式开启时只有名单内成员能被跨部门指派                                       |
-| `order_access_grants`          | `order_id`, `user_id`, `source(node/collaboration)`, `revoked_at`                                                            | 跨组织订单访问授权；节点指派自动建 node 授权，无节点回收；审批并入为 collaboration 授权                          |
-| `order_collaboration_requests` | `order_id`, `requester_id`, `requester_org_id`, `status`, `decided_by`                                                       | 同合同（不限组织）被别人先导入时的并入申请；订单第一个导入人（`sales_orders.created_by`）或 admin 审批           |
-| `order_collaboration_settings` | `id=1`, `require_review`, `receiver_mode`, `updated_by`                                                                      | 全局协作开关（admin）；关闭审核时自动批准 pending，关闭接收人模式时放开跨部门指派                                |
+| 表                             | 关键字段                                                                                                                                | 说明                                                                                                                                                |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sales_orders`                 | `org_id`, `customer_contract_no`, `item_no`, `factory_contract_no`, `factory_contract_due`, `customer_contract_etd`, `progress_percent` | 订单头：10 个订单信息字段 + 货号（选填）原样落库；业务唯一键 `(org_id, 客户合同号, COALESCE(NULLIF(工厂合同号, ''), 工厂, ''))`；货号用于关联样品表 |
+| `order_nodes`                  | `order_id`, `node_code`, `status`, `assignee_id`, `due_date`, `completed_at`, `completed_by`, `remark`                                  | 27 个销售节点 + 2 个产品部挂载位；四元结构 = 节点 + 状态 + 完成时间 + 责任人                                                                        |
+| `order_node_rules`             | `org_id`, `node_code`, `anchor`, `lead_days`, `anchor_node_code`, `day_type`, `dependency_codes`                                        | 按组织的节点时效与串行依赖；锚点为交期 / 订单导入日 / 验货日期 / 上游节点完成日，行内空值回退代码目录默认值                                         |
+| `order_node_events`            | `order_id`, `node_id`, `action`, `from_status`, `to_status`, `actor_id`, `created_at`                                                   | 完成 / 重开 / 不适用 / 恢复 / 改派 / 挂载 / 导入的审计流水                                                                                          |
+| `order_import_batches`         | `file_sha256`, `total_rows`, `success_rows`, `failed_rows`, `failure_json`                                                              | 每次导入的批次结果与失败行明细                                                                                                                      |
+| `order_team_members`           | `(org_id, supervisor_id, member_id)`                                                                                                    | 跟单组上下级关系；034 起按组织隔离（当前代码不读这层关系）                                                                                          |
+| `order_reminder_reads`         | `(user_id, reminder_key)`, `read_at`                                                                                                    | 跟单到期提醒的已读状态；key 带当天日期，点掉只压当天                                                                                                |
+| `order_reminder_policies`      | `(org_id, node_code)`, `enabled`, `offsets`(JSON 天数数组), `push`, `updated_by`                                                        | 按组织 + 节点类型的提醒日与推送开关；无行时用内置默认（交期 7/3/1/0，节点 3/1/0）                                                                   |
+| `order_reminder_deliveries`    | `(recipient_id, reminder_key, day)`, `created_at`                                                                                       | 到期提醒推送去重；同一人同一条提醒同一天只发一次，重复扫描不刷屏                                                                                    |
+| `collaboration_receivers`      | `(org_id, user_id)`, `active`, `created_by`                                                                                             | 产品部门维护的协作接收人名单；接收人模式开启时只有名单内成员能被跨部门指派                                                                          |
+| `order_access_grants`          | `order_id`, `user_id`, `source(node/collaboration)`, `revoked_at`                                                                       | 跨组织订单访问授权；节点指派自动建 node 授权，无节点回收；审批并入为 collaboration 授权                                                             |
+| `order_collaboration_requests` | `order_id`, `requester_id`, `requester_org_id`, `status`, `decided_by`                                                                  | 同合同（不限组织）被别人先导入时的并入申请；订单第一个导入人（`sales_orders.created_by`）或 admin 审批                                              |
+| `order_collaboration_settings` | `id=1`, `require_review`, `receiver_mode`, `updated_by`                                                                                 | 全局协作开关（admin）；关闭审核时自动批准 pending，关闭接收人模式时放开跨部门指派                                                                   |
 
 订单头有 `org_id`；节点、事件经 `order_id` 归属组织；`order_team_members` 034 起直接带 `org_id`（旧关系回填时取销售员组织，缺失时退回跟单员组织）。
 `order_nodes.status`：`pending` / `in_progress` / `done` / `skipped`（不适用）；
 `progress_percent` = 已完成 / 非不适用销售节点，全部不适用时记 100%（产品部挂载位不计入）。
 已完成与不适用都视为满足下游前置。详见 [`ORDER_TRACKING.md`](ORDER_TRACKING.md)。
 
+### 产品部样品跟进（5，迁移 035）
+
+| 表                      | 关键字段                                                                                                          | 说明                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `sample_products`       | `org_id`, `item_no`, `sample_type`, `designer`, `factory`, `color`, `planned_sample_date`, `required_sample_date` | 一行 = 一个样品；组织内货号唯一，是关联销售跟单表的唯一媒介               |
+| `sample_nodes`          | `sample_id`, `node_code`, `status`, `due_date`, `completed_at`, `completed_by`, `remark`                          | 12 个产品部跟进节点；高清图 / QA 按到样后 5 / 10 个工作日估算截止日       |
+| `sample_node_events`    | `sample_id`, `node_id`, `action`, `from_status`, `to_status`, `actor_id`                                          | 产品部完成 / 重开 / 不适用 / 恢复 / 导入的审计流水                        |
+| `sample_order_links`    | `(sample_id, order_id)`, `source`, `matched_at`                                                                   | 货号 ↔ 订单关联；订单导入或样品导入时按货号自动生成，一货号可对多张跟单表 |
+| `sample_import_batches` | `file_sha256`, `total_rows`, `success_rows`, `failed_rows`, `failure_json`                                        | 样品表每次导入的批次结果与失败行明细                                      |
+
+`sample_nodes.status`：`pending` / `done` / `skipped`；`progress` 由已完成 / 非不适用节点实时聚合，不存第二份。
+订单侧的「产品部样品进度」直接读 `sample_nodes.status`，产品部勾选完成即显示为完成，没有第二份确认状态；
+产品部完成节点时按 `sample_order_links` 通知每张关联订单的导入人。样品节点的「是否需要线验」是派生值：
+同货号 `factory_contract_due` 最早的首单完成销售「是否线验」后，该节点自动变为不需要（skipped）。
+详见 [`SAMPLE_TRACKING.md`](SAMPLE_TRACKING.md)。
+
 ### 协作（1）
 
-| 表              | 关键字段                                                                                           | 说明                                                                                                    |
-| --------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `notifications` | `recipient_id`, `actor_id`, `task_id`, `report_id`, `order_id`, `event_type`, `is_read`, `read_at` | 站内通知，21 种事件类型（含 4 种组织事件 + 4 种跨组织协作 + 2 种跟单到期提醒），前端经 SSE 实时推送未读 |
+| 表              | 关键字段                                                                                           | 说明                                                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `notifications` | `recipient_id`, `actor_id`, `task_id`, `report_id`, `order_id`, `event_type`, `is_read`, `read_at` | 站内通知，22 种事件类型（含 4 种组织事件 + 4 种跨组织协作 + 2 种跟单到期提醒 + 1 种样品完成），前端经 SSE 实时推送未读 |
 
 ### 个人（3）
 

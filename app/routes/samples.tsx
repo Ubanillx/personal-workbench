@@ -1,0 +1,507 @@
+import type React from "react";
+import { useEffect, useState } from "react";
+import { useFetcher, useLoaderData, useNavigation, useRevalidator, useSearchParams } from "react-router";
+import {
+  Alert,
+  App as AntdApp,
+  Button,
+  Card,
+  Checkbox,
+  Descriptions,
+  Drawer,
+  Dropdown,
+  Empty,
+  Flex,
+  Input,
+  Progress,
+  Select,
+  Space,
+  Spin,
+  Table,
+  Tag,
+  Typography,
+} from "antd";
+import type { TableColumnsType } from "antd";
+import { DownloadOutlined, FileExcelOutlined, MoreOutlined, ReloadOutlined, RightOutlined } from "@ant-design/icons";
+import dayjs from "dayjs";
+import { dataTable } from "../components/table-layout";
+import { PageHeader } from "../components/page-header";
+import { SampleTrackingImportDrawer } from "../components/sample-tracking-import-drawer";
+import { fail, ok } from "../lib/http.server";
+import { readPayload } from "../lib/form.server";
+import { listOrganizations } from "../lib/organization.server";
+import { isLeadershipUser } from "../lib/order-tracking/access.server";
+import {
+  getSample,
+  listSamples,
+  updateSampleNode,
+  type SampleFilters,
+  type SampleNodeRow,
+  type SampleRow,
+} from "../lib/sample-tracking/store.server";
+import { requireUserOrRedirect } from "../lib/ui.server";
+
+type SampleDetailData = NonNullable<ReturnType<typeof getSample>>;
+
+const EVENT_LABEL: Record<string, string> = {
+  complete: "完成",
+  reopen: "重开",
+  skip: "不适用",
+  restore: "恢复待办",
+  import: "导入标记",
+};
+
+function nodeTone(node: SampleNodeRow): { label: string; color: string } {
+  if (node.status === "done") return { label: "已完成", color: "success" };
+  if (node.status === "skipped") return { label: "不适用", color: "default" };
+  return { label: "待跟进", color: "default" };
+}
+
+/* ------------------------------------------------------------------ loader / action */
+
+export async function loader({ request }: { request: Request }) {
+  const user = requireUserOrRedirect(request);
+  const url = new URL(request.url);
+  const filters: SampleFilters = {
+    ...(url.searchParams.get("q") ? { q: url.searchParams.get("q")! } : {}),
+    ...(url.searchParams.get("orgId") ? { orgId: url.searchParams.get("orgId")! } : {}),
+  };
+  const sampleId = url.searchParams.get("sample");
+  const samples = listSamples(user, filters);
+  const detail = sampleId ? getSample(user, sampleId) : null;
+  const organizations = user.role === "admin" ? listOrganizations(user).filter((item) => item.status === "active") : [];
+  const orgOptions = organizations.length
+    ? organizations.map((item) => ({ id: item.id, name: item.name }))
+    : user.orgId
+      ? [{ id: user.orgId, name: user.orgName ?? "本组织" }]
+      : [];
+  return {
+    me: { id: user.id, name: user.name, role: user.role, orgId: user.orgId },
+    filters,
+    samples,
+    detail,
+    organizations: orgOptions,
+    leadership: isLeadershipUser(user),
+  };
+}
+
+export async function action({ request }: { request: Request }): Promise<Response> {
+  const user = requireUserOrRedirect(request);
+  const payload = await readPayload(request);
+  if (String(payload.intent) !== "node") return fail("VALIDATION_ERROR", "未知操作", 400);
+  const sampleId = String(payload.sampleId ?? "");
+  const code = String(payload.code ?? "");
+  const actionName = String(payload.action ?? "");
+  if (!sampleId || !code || !["complete", "reopen", "skip", "restore"].includes(actionName)) {
+    return fail("VALIDATION_ERROR", "参数不完整", 400);
+  }
+  const result = updateSampleNode(user, sampleId, code, {
+    action: actionName as "complete" | "reopen" | "skip" | "restore",
+  });
+  return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
+}
+
+/* ------------------------------------------------------------------ 页面 */
+
+export default function SamplesPage(): React.ReactElement {
+  const data = useLoaderData<typeof loader>();
+  const navigation = useNavigation();
+  const busy = navigation.state !== "idle";
+  const [params, setParams] = useSearchParams();
+  const revalidator = useRevalidator();
+  const fetcher = useFetcher<{ ok: boolean; error?: { message?: string } }>();
+  const { message } = AntdApp.useApp();
+  const [importOpen, setImportOpen] = useState(false);
+
+  const sampleId = params.get("sample");
+  const detail = data.detail;
+
+  const patch = (key: string, value: string | null): void => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setParams(next, { replace: true });
+  };
+
+  useEffect(() => {
+    if (fetcher.state !== "idle" || !fetcher.data) return;
+    if (fetcher.data.ok) {
+      void message.success("节点已更新");
+      revalidator.revalidate();
+    } else {
+      void message.error(fetcher.data.error?.message ?? "操作失败");
+    }
+  }, [fetcher.state, fetcher.data, message, revalidator]);
+
+  const submitNode = (row: SampleRow, node: SampleNodeRow, actionName: "complete" | "reopen" | "skip" | "restore"): void => {
+    fetcher.submit(
+      { intent: "node", sampleId: row.id, code: node.code, action: actionName },
+      { method: "post", encType: "application/json" },
+    );
+  };
+
+  const exportUrl = `/api/samples/export?${new URLSearchParams({
+    ...(data.filters.q ? { q: data.filters.q } : {}),
+    ...(data.filters.orgId ? { orgId: data.filters.orgId } : {}),
+  }).toString()}`;
+
+  const columns: TableColumnsType<SampleRow> = [
+    {
+      title: "货号",
+      dataIndex: "itemNo",
+      key: "itemNo",
+      width: 170,
+      render: (value: string, row) => (
+        <Flex vertical gap={2}>
+          <Typography.Text strong>{value}</Typography.Text>
+          <Space size={4} wrap>
+            {row.linkedOrderCount ? <Tag color="blue">{row.linkedOrderCount} 单</Tag> : <Tag>未关联</Tag>}
+          </Space>
+        </Flex>
+      ),
+    },
+    { title: "样品类型", dataIndex: "sampleType", key: "sampleType", width: 140 },
+    { title: "设计师", dataIndex: "designer", key: "designer", width: 80 },
+    { title: "工厂", dataIndex: "factory", key: "factory", width: 110 },
+    { title: "颜色", dataIndex: "color", key: "color", width: 70 },
+    {
+      title: "打样 / 到样",
+      key: "dates",
+      width: 170,
+      render: (_value, row) => (
+        <Flex vertical>
+          <Typography.Text type="secondary">安排 {row.plannedSampleDate || "—"}</Typography.Text>
+          <Typography.Text type="secondary">要求 {row.requiredSampleDate || "—"}</Typography.Text>
+        </Flex>
+      ),
+    },
+    {
+      title: "跟进进度",
+      key: "progress",
+      width: 160,
+      render: (_value, row) => {
+        const applicable = row.nodes.filter((node) => node.status !== "skipped").length;
+        const percent = applicable ? Math.round((row.doneNodeCount * 100) / applicable) : 100;
+        return (
+          <Flex align="center" gap={8}>
+            <Progress percent={percent} size="small" style={{ width: 90 }} />
+            <Typography.Text type="secondary">
+              {row.doneNodeCount}/{applicable}
+            </Typography.Text>
+          </Flex>
+        );
+      },
+    },
+    {
+      title: "操作",
+      key: "actions",
+      width: 80,
+      ellipsis: false,
+      render: (_value, row) => (
+        <Button type="link" size="small" onClick={() => patch("sample", row.id)}>
+          详情 <RightOutlined />
+        </Button>
+      ),
+    },
+  ];
+
+  const table = dataTable<SampleRow>({ columns });
+
+  return (
+    <Flex vertical gap="large" className="page-stack">
+      <PageHeader
+        title="样品跟进"
+        eyebrow="SAMPLE TRACKING"
+        description="产品部导入《样品跟进流程》后逐节点推进；按货号关联销售跟单表，产品部勾选完成即同步到跟单推进。"
+        help="一行 = 一个样品（货号）。产品部勾选完成节点后，系统按货号找到所有关联的跟单表并通知导入人，跟单推进里的产品部样品进度会直接显示为完成，不需要销售额外确认。高清图、QA 的截止日按到样后 5 / 10 个工作日估算。"
+        extra={
+          <>
+            <Button icon={<ReloadOutlined />} onClick={() => revalidator.revalidate()} loading={revalidator.state !== "idle"}>
+              刷新
+            </Button>
+            <Button icon={<DownloadOutlined />} onClick={() => (window.location.href = exportUrl)} disabled={data.samples.length === 0}>
+              导出
+            </Button>
+            {data.leadership ? null : (
+              <Button color="primary" variant="solid" icon={<FileExcelOutlined />} onClick={() => setImportOpen(true)}>
+                导入样品表
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      <Card size="small">
+        <Flex wrap gap="small" align="center" justify="space-between">
+          <Input.Search
+            allowClear
+            placeholder="货号 / 设计师 / 工厂"
+            style={{ width: 260 }}
+            defaultValue={data.filters.q ?? ""}
+            onSearch={(value) => patch("q", value.trim() || null)}
+          />
+          {data.organizations.length > 1 ? (
+            <Select
+              allowClear
+              showSearch
+              placeholder="所属组织"
+              style={{ width: 200 }}
+              {...(data.filters.orgId ? { value: data.filters.orgId } : {})}
+              options={data.organizations.map((item) => ({ value: item.id, label: item.name }))}
+              onChange={(value) => patch("orgId", (value as string | undefined) ?? null)}
+            />
+          ) : null}
+        </Flex>
+      </Card>
+
+      <Spin spinning={busy}>
+        <Table<SampleRow>
+          {...table}
+          rowKey="id"
+          size="middle"
+          dataSource={data.samples}
+          pagination={{ pageSize: 20, showSizeChanger: true, showTotal: (total) => `共 ${total} 个样品` }}
+          locale={{ emptyText: <Empty description="还没有样品：产品部可导入《样品跟进流程》" /> }}
+          onRow={(row) => ({ onClick: () => patch("sample", row.id) })}
+        />
+      </Spin>
+
+      <Drawer
+        open={Boolean(sampleId)}
+        onClose={() => patch("sample", null)}
+        size={960}
+        title={detail ? `${detail.sample.itemNo}${detail.sample.designer ? ` · ${detail.sample.designer}` : ""}` : "样品详情"}
+        destroyOnHidden
+      >
+        {detail ? (
+          <SampleDetail detail={detail} busy={fetcher.state !== "idle"} onSubmit={submitNode} />
+        ) : busy ? (
+          <Flex justify="center" align="center" style={{ minHeight: 240 }}>
+            <Spin size="large" description="正在加载样品详情…">
+              <div style={{ width: 200, height: 96 }} />
+            </Spin>
+          </Flex>
+        ) : (
+          <Empty description="样品不存在或不在你的可见范围" />
+        )}
+      </Drawer>
+
+      <SampleTrackingImportDrawer
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        isAdmin={data.me.role === "admin"}
+        organizations={data.organizations}
+        onImported={() => revalidator.revalidate()}
+      />
+    </Flex>
+  );
+}
+
+/* ------------------------------------------------------------------ 详情 */
+
+function SampleDetail({
+  detail,
+  busy,
+  onSubmit,
+}: {
+  detail: SampleDetailData;
+  busy: boolean;
+  onSubmit: (row: SampleRow, node: SampleNodeRow, actionName: "complete" | "reopen" | "skip" | "restore") => void;
+}): React.ReactElement {
+  const sample = detail.sample;
+  const { modal } = AntdApp.useApp();
+  const editable = sample.access.canEdit && !busy;
+  const applicable = sample.nodes.filter((node) => node.status !== "skipped").length;
+
+  const confirmAction = (title: string, content: string, run: () => void): void => {
+    modal.confirm({ title, content, okText: "确认", cancelText: "取消", onOk: run });
+  };
+
+  return (
+    <Flex vertical gap="middle">
+      <Descriptions
+        size="small"
+        bordered
+        column={2}
+        items={[
+          { key: "itemNo", label: "货号", children: sample.itemNo },
+          { key: "org", label: "所属组织", children: sample.orgName || "—" },
+          { key: "type", label: "样品类型", children: sample.sampleType || "—" },
+          { key: "designer", label: "设计师", children: sample.designer || "—" },
+          { key: "factory", label: "工厂", children: sample.factory || "—" },
+          { key: "color", label: "颜色", children: sample.color || "—" },
+          { key: "planned", label: "安排打样时间", children: sample.plannedSampleDate || "—" },
+          { key: "required", label: "要求到样时间", children: sample.requiredSampleDate || "—" },
+          {
+            key: "image",
+            label: "产品图片",
+            children: sample.imageUrl ? (
+              <a href={sample.imageUrl} target="_blank" rel="noreferrer">
+                查看图片
+              </a>
+            ) : (
+              "—"
+            ),
+          },
+          { key: "orders", label: "关联订单", children: `${sample.linkedOrderCount} 单` },
+        ]}
+      />
+      <Progress percent={applicable ? Math.round((sample.doneNodeCount * 100) / applicable) : 100} />
+
+      <Card
+        size="small"
+        title={`跟进节点（${sample.doneNodeCount}/${applicable}${sample.nodes.some((node) => node.status === "skipped") ? `，${sample.nodes.filter((node) => node.status === "skipped").length} 个不适用` : ""}）`}
+      >
+        <Flex vertical>
+          {sample.nodes.map((node) => {
+            const tone = nodeTone(node);
+            const meta = [
+              node.dueDate ? `计划 ${node.dueDate}` : "",
+              node.status === "done" && node.completedAt
+                ? `${node.completedByName || "—"} · ${dayjs(node.completedAt).format("YYYY-MM-DD HH:mm")}`
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            const autoLine = node.code === "line_inspection";
+            const lineNeeded = autoLine && node.remark.startsWith("需要");
+            const lineWaived = autoLine && node.remark.startsWith("不需要");
+            const displayTone = autoLine
+              ? lineNeeded
+                ? { label: "需要线验", color: "gold" }
+                : lineWaived
+                  ? { label: "不需要线验", color: "green" }
+                  : tone
+              : tone;
+            return (
+              <Flex key={node.code} vertical gap={4} style={{ padding: "8px 0", borderBottom: "1px solid var(--ant-color-split)" }}>
+                <Flex align="center" justify="space-between" gap="small" wrap>
+                  <Checkbox
+                    checked={node.status === "done"}
+                    disabled={!editable || node.status === "skipped" || autoLine}
+                    onChange={(event) => {
+                      const nextDone = event.target.checked;
+                      confirmAction(
+                        nextDone ? "确认完成节点" : "确认重开节点",
+                        `确认将「${node.name}」标记为${nextDone ? "已完成" : "待跟进"}？${
+                          nextDone ? "关联订单的跟单推进会自动同步为已完成。" : ""
+                        }`,
+                        () => onSubmit(sample, node, nextDone ? "complete" : "reopen"),
+                      );
+                    }}
+                  >
+                    <Typography.Text strong>{node.name}</Typography.Text>
+                  </Checkbox>
+                  <Flex align="center" gap={8}>
+                    <Typography.Text type="secondary" style={{ width: 250, textAlign: "right" }}>
+                      {meta || " "}
+                    </Typography.Text>
+                    <Tag color={displayTone.color}>{displayTone.label}</Tag>
+                    {editable && !autoLine ? (
+                      <Dropdown
+                        trigger={["click"]}
+                        menu={{
+                          items: [{ key: "skip", label: node.status === "skipped" ? "恢复为待办" : "标记不适用" }],
+                          onClick: ({ key }) => {
+                            if (key !== "skip") return;
+                            confirmAction(
+                              node.status === "skipped" ? "确认恢复节点" : "确认标记不适用",
+                              node.status === "skipped"
+                                ? `确认将「${node.name}」恢复为待办？`
+                                : `确认将「${node.name}」标记为不适用？不适用节点不计入完成进度。`,
+                              () => onSubmit(sample, node, node.status === "skipped" ? "restore" : "skip"),
+                            );
+                          },
+                        }}
+                      >
+                        <Button type="text" size="small" icon={<MoreOutlined />} aria-label="更多操作" />
+                      </Dropdown>
+                    ) : null}
+                  </Flex>
+                </Flex>
+                {node.remark ? <Typography.Text type="secondary">备注：{node.remark}</Typography.Text> : null}
+              </Flex>
+            );
+          })}
+          <Typography.Text type="secondary" style={{ marginTop: 8 }}>
+            「是否需要线验」由同货号工厂交期最早的首单自动决定：首单线验完成前为「需要」，完成后自动变为「不需要」；其余节点由产品部手动跟进。
+          </Typography.Text>
+        </Flex>
+      </Card>
+
+      <Card size="small" title={`关联订单（${detail.orders.length}）`}>
+        {detail.orders.length ? (
+          <Table
+            size="small"
+            rowKey="orderId"
+            pagination={false}
+            dataSource={detail.orders}
+            columns={[
+              {
+                title: "客户合同号",
+                dataIndex: "contract",
+                key: "contract",
+                width: 160,
+                render: (value: string, row) => (
+                  <Space size={4}>
+                    <span>{value}</span>
+                    {row.isFirst ? <Tag color="gold">首单</Tag> : null}
+                  </Space>
+                ),
+              },
+              { title: "工厂交期", dataIndex: "factoryDue", key: "factoryDue", width: 110, render: (value: string | null) => value ?? "—" },
+              { title: "工厂", dataIndex: "factory", key: "factory", width: 110, render: (value: string) => value || "—" },
+              { title: "客户", dataIndex: "customerName", key: "customerName", width: 100, render: (value: string) => value || "—" },
+              { title: "跟单员", dataIndex: "trackerName", key: "trackerName", width: 90, render: (value: string) => value || "—" },
+              { title: "组织", dataIndex: "orgName", key: "orgName", width: 130 },
+              {
+                title: "订单内完成",
+                key: "done",
+                width: 110,
+                render: (_value, row) => (
+                  <Tag color={row.doneCount === row.totalCount ? "green" : "default"}>
+                    {row.doneCount}/{row.totalCount}
+                  </Tag>
+                ),
+              },
+              {
+                title: "操作",
+                key: "actions",
+                width: 100,
+                ellipsis: false,
+                render: (_value, row) => (
+                  <a href={`/orders?order=${row.orderId}`}>
+                    打开订单 <RightOutlined />
+                  </a>
+                ),
+              },
+            ]}
+          />
+        ) : (
+          <Typography.Text type="secondary">还没有同货号的跟单表；跟单表导入时填写货号后会自动关联。</Typography.Text>
+        )}
+      </Card>
+
+      <Card size="small" title="操作记录">
+        {detail.events.length ? (
+          <Flex vertical gap={4}>
+            {detail.events.slice(0, 20).map((event) => (
+              <Typography.Text key={event.id} type="secondary">
+                {dayjs(event.createdAt).format("YYYY-MM-DD HH:mm")} · {event.actorName || "系统"} ·{" "}
+                {EVENT_LABEL[event.action] ?? event.action} · {event.nodeName || event.nodeCode}
+                {event.detail ? `（${event.detail}）` : ""}
+              </Typography.Text>
+            ))}
+          </Flex>
+        ) : (
+          <Typography.Text type="secondary">暂无操作记录</Typography.Text>
+        )}
+      </Card>
+
+      {sample.access.readOnly ? <Alert type="info" showIcon title="领导组只读：可查看全部样品与关联订单，不能修改节点。" /> : null}
+      {!sample.access.canEdit && !sample.access.readOnly ? (
+        <Alert type="info" showIcon title={`这是 ${sample.orgName} 的样品，你只能查看与自己订单关联的进度。`} />
+      ) : null}
+    </Flex>
+  );
+}
