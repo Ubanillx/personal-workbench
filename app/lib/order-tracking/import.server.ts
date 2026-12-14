@@ -654,3 +654,127 @@ export function importOrderTracking(
     },
   };
 }
+
+export type ManualOrderInput = {
+  customerContractNo: string;
+  poNo?: string;
+  salespersonName?: string;
+  customerName?: string;
+  itemNo?: string;
+  paymentTerms?: string;
+  factory?: string;
+  factoryContractNo?: string;
+  factoryContractDue?: string | null;
+  customerContractEtd?: string | null;
+  specialOps?: string;
+};
+
+export type ManualOrderOutcome =
+  { ok: true; data: { id: string; contract: string; itemNo: string } } | { ok: false; code: string; message: string; status: number };
+
+function validManualDate(value: string | null | undefined): boolean {
+  if (!value) return true;
+  return /^\d{4}-\d{2}-\d{2}$/u.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime());
+}
+
+/** 手动新建订单：建订单头 + 27 个待办节点 + 产品部挂载位，并按货号补齐样品关联 */
+export function createOrderManually(user: User, input: ManualOrderInput, orgIdInput: string): ManualOrderOutcome {
+  if (isLeadershipUser(user)) return { ok: false, code: "FORBIDDEN", message: "领导组为全局只读，不能新建订单", status: 403 };
+  const orgId = user.role === "admin" ? orgIdInput.trim() : (user.orgId ?? "");
+  if (!orgId) {
+    return {
+      ok: false,
+      code: "FORBIDDEN",
+      message: user.role === "admin" ? "请选择订单所属组织" : "你还没有加入组织，无法新建订单",
+      status: 403,
+    };
+  }
+  const org = one<{ id: string; status: string }>(db(), "SELECT id,status FROM organizations WHERE id=?", orgId);
+  if (!org || org.status !== "active") return { ok: false, code: "VALIDATION_ERROR", message: "组织不存在或已解散", status: 400 };
+
+  const contract = input.customerContractNo.trim();
+  if (!contract) return { ok: false, code: "VALIDATION_ERROR", message: "客户合同号不能为空", status: 400 };
+  if (!validManualDate(input.factoryContractDue) || !validManualDate(input.customerContractEtd)) {
+    return { ok: false, code: "VALIDATION_ERROR", message: "日期格式应为 YYYY-MM-DD", status: 400 };
+  }
+  const factory = (input.factory ?? "").trim();
+  const factoryContractNo = (input.factoryContractNo ?? "").trim();
+  const existing = one<{ id: string }>(
+    db(),
+    `SELECT id FROM sales_orders WHERE org_id=? AND customer_contract_no=?
+      AND COALESCE(NULLIF(factory_contract_no, ''), factory, '')=?`,
+    orgId,
+    contract,
+    factoryContractNo || factory,
+  );
+  if (existing) {
+    return { ok: false, code: "ORDER_EXISTS", message: "该客户合同号 + 工厂的订单已存在，请直接打开编辑", status: 400 };
+  }
+
+  const salespersonName = (input.salespersonName ?? "").trim();
+  const salesperson = salespersonName
+    ? one<{ id: string; name: string }>(
+        db(),
+        "SELECT id,name FROM users WHERE org_id=? AND name=? AND is_active=1 LIMIT 1",
+        orgId,
+        salespersonName,
+      )
+    : null;
+  const people = new Map<string, { id: string; name: string }>();
+  if (salesperson) people.set(salespersonName, salesperson);
+
+  const row: ParsedOrderRow = {
+    row: 0,
+    key: `${contract}\u0000${factoryContractNo || factory}`,
+    order: {
+      customerContractNo: contract,
+      poNo: (input.poNo ?? "").trim(),
+      salespersonName,
+      customerName: (input.customerName ?? "").trim(),
+      itemNo: (input.itemNo ?? "").trim(),
+      paymentTerms: (input.paymentTerms ?? "").trim(),
+      factory,
+      factoryContractNo,
+      factoryContractDue: input.factoryContractDue ?? null,
+      customerContractEtd: input.customerContractEtd ?? null,
+      specialOps: (input.specialOps ?? "").trim(),
+    },
+    nodes: [],
+    errors: [],
+    warnings: [],
+  };
+
+  const database = db();
+  const stamp = now();
+  ensureOrderNodeRules(orgId);
+  database.exec("SAVEPOINT order_manual_create");
+  try {
+    const order = upsertOrder(user, orgId, "", "手动新建", "", row, people);
+    const writes: NodeWrite[] = ORDER_NODE_CATALOG.map((definition) => ({
+      definition,
+      parsed: {
+        code: definition.code,
+        label: definition.label,
+        sourceKind: definition.sourceKind,
+        rawMark: "",
+        remark: "",
+        status: "pending",
+        dueDate: null,
+      },
+      status: "pending",
+      dueDate: null,
+      remark: "",
+      rawMark: "",
+    }));
+    for (const write of writes) writeNode(order.id, write, { id: user.id, name: user.name }, stamp);
+    writeProductMounts(order.id, stamp);
+    recomputeOrderDueDates(database, order.id);
+    recompute(database, order.id);
+    syncSampleLinksForOrder(database, order.id, row.order.itemNo);
+    database.exec("RELEASE order_manual_create");
+    return { ok: true, data: { id: order.id, contract, itemNo: row.order.itemNo } };
+  } catch (error) {
+    database.exec("ROLLBACK TO order_manual_create; RELEASE order_manual_create");
+    throw error;
+  }
+}

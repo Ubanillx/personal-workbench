@@ -12,6 +12,8 @@ import {
   Dropdown,
   Empty,
   Flex,
+  Form,
+  DatePicker,
   Input,
   Progress,
   Select,
@@ -22,16 +24,18 @@ import {
   Typography,
 } from "antd";
 import type { TableColumnsType } from "antd";
-import { DownloadOutlined, FileExcelOutlined, MoreOutlined, ReloadOutlined, RightOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
+import { DownloadOutlined, FileExcelOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from "@ant-design/icons";
+import dayjs, { type Dayjs } from "dayjs";
 import { dataTable } from "../components/table-layout";
 import { PageHeader } from "../components/page-header";
+import { FormDrawer } from "../components/crud-drawer";
 import { SampleTrackingImportDrawer } from "../components/sample-tracking-import-drawer";
 import { fail, ok } from "../lib/http.server";
 import { readPayload } from "../lib/form.server";
 import { listOrganizations } from "../lib/organization.server";
 import { isLeadershipUser } from "../lib/order-tracking/access.server";
 import {
+  createSample,
   getSample,
   listSamples,
   updateSampleNode,
@@ -88,7 +92,22 @@ export async function loader({ request }: { request: Request }) {
 export async function action({ request }: { request: Request }): Promise<Response> {
   const user = requireUserOrRedirect(request);
   const payload = await readPayload(request);
-  if (String(payload.intent) !== "node") return fail("VALIDATION_ERROR", "未知操作", 400);
+  const intent = String(payload.intent);
+  if (intent === "create-sample") {
+    const result = createSample(user, {
+      ...(typeof payload.orgId === "string" && payload.orgId ? { orgId: payload.orgId } : {}),
+      itemNo: String(payload.itemNo ?? ""),
+      sampleType: String(payload.sampleType ?? ""),
+      designer: String(payload.designer ?? ""),
+      imageUrl: String(payload.imageUrl ?? ""),
+      factory: String(payload.factory ?? ""),
+      color: String(payload.color ?? ""),
+      plannedSampleDate: typeof payload.plannedSampleDate === "string" ? payload.plannedSampleDate : null,
+      requiredSampleDate: typeof payload.requiredSampleDate === "string" ? payload.requiredSampleDate : null,
+    });
+    return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
+  }
+  if (intent !== "node") return fail("VALIDATION_ERROR", "未知操作", 400);
   const sampleId = String(payload.sampleId ?? "");
   const code = String(payload.code ?? "");
   const actionName = String(payload.action ?? "");
@@ -103,15 +122,35 @@ export async function action({ request }: { request: Request }): Promise<Respons
 
 /* ------------------------------------------------------------------ 页面 */
 
+type CreateSampleValues = {
+  orgId?: string;
+  itemNo: string;
+  sampleType?: string;
+  designer?: string;
+  imageUrl?: string;
+  factory?: string;
+  color?: string;
+  plannedSampleDate?: Dayjs;
+  requiredSampleDate?: Dayjs;
+};
+
+type SampleActionData = {
+  ok: boolean;
+  data?: { sampleId?: string; id?: string; itemNo?: string };
+  error?: { message?: string };
+};
+
 export default function SamplesPage(): React.ReactElement {
   const data = useLoaderData<typeof loader>();
   const navigation = useNavigation();
   const busy = navigation.state !== "idle";
   const [params, setParams] = useSearchParams();
   const revalidator = useRevalidator();
-  const fetcher = useFetcher<{ ok: boolean; error?: { message?: string } }>();
+  const fetcher = useFetcher<SampleActionData>();
   const { message } = AntdApp.useApp();
   const [importOpen, setImportOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createForm] = Form.useForm<CreateSampleValues>();
 
   const sampleId = params.get("sample");
   const detail = data.detail;
@@ -126,12 +165,35 @@ export default function SamplesPage(): React.ReactElement {
   useEffect(() => {
     if (fetcher.state !== "idle" || !fetcher.data) return;
     if (fetcher.data.ok) {
-      void message.success("节点已更新");
+      if (fetcher.data.data?.id) {
+        void message.success(`样品 ${fetcher.data.data.itemNo ?? ""} 已创建`);
+        setCreateOpen(false);
+      } else {
+        void message.success("节点已更新");
+      }
       revalidator.revalidate();
     } else {
       void message.error(fetcher.data.error?.message ?? "操作失败");
     }
   }, [fetcher.state, fetcher.data, message, revalidator]);
+
+  const submitCreate = (values: CreateSampleValues): void => {
+    fetcher.submit(
+      {
+        intent: "create-sample",
+        ...(data.me.role === "admin" ? { orgId: values.orgId ?? "" } : {}),
+        itemNo: values.itemNo,
+        sampleType: values.sampleType ?? "",
+        designer: values.designer ?? "",
+        imageUrl: values.imageUrl ?? "",
+        factory: values.factory ?? "",
+        color: values.color ?? "",
+        plannedSampleDate: values.plannedSampleDate ? values.plannedSampleDate.format("YYYY-MM-DD") : "",
+        requiredSampleDate: values.requiredSampleDate ? values.requiredSampleDate.format("YYYY-MM-DD") : "",
+      },
+      { method: "post", encType: "application/json" },
+    );
+  };
 
   const submitNode = (row: SampleRow, node: SampleNodeRow, actionName: "complete" | "reopen" | "skip" | "restore"): void => {
     fetcher.submit(
@@ -223,9 +285,14 @@ export default function SamplesPage(): React.ReactElement {
               导出
             </Button>
             {data.leadership ? null : (
-              <Button color="primary" variant="solid" icon={<FileExcelOutlined />} onClick={() => setImportOpen(true)}>
-                导入样品表
-              </Button>
+              <>
+                <Button icon={<FileExcelOutlined />} onClick={() => setImportOpen(true)}>
+                  导入样品表
+                </Button>
+                <Button color="primary" variant="solid" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+                  新建样品
+                </Button>
+              </>
             )}
           </>
         }
@@ -293,6 +360,57 @@ export default function SamplesPage(): React.ReactElement {
         organizations={data.organizations}
         onImported={() => revalidator.revalidate()}
       />
+
+      <FormDrawer<CreateSampleValues>
+        open={createOpen}
+        title="新建样品"
+        form={createForm}
+        onCancel={() => setCreateOpen(false)}
+        onFinish={submitCreate}
+        submitting={fetcher.state !== "idle"}
+        okText="创建样品"
+        width={620}
+        initialValues={data.me.role === "admin" && data.organizations[0] ? { orgId: data.organizations[0].id } : {}}
+        formKey={createOpen ? "create" : "closed"}
+        error={createOpen && fetcher.data && !fetcher.data.ok ? (fetcher.data.error?.message ?? "创建失败") : ""}
+      >
+        {data.me.role === "admin" ? (
+          <Form.Item name="orgId" label="所属组织" rules={[{ required: true, message: "请选择样品所属组织" }]}>
+            <Select options={data.organizations.map((item) => ({ value: item.id, label: item.name }))} placeholder="请选择组织" />
+          </Form.Item>
+        ) : null}
+        <Form.Item name="itemNo" label="货号" rules={[{ required: true, message: "请输入货号" }]}>
+          <Input placeholder="同组织内唯一，例如 TM-S-008" />
+        </Form.Item>
+        <Flex gap="middle">
+          <Form.Item name="sampleType" label="样品类型" style={{ flex: 1 }}>
+            <Input placeholder="自主开发 / 客户需求 + 客户名 / 工厂产品" />
+          </Form.Item>
+          <Form.Item name="designer" label="设计师" style={{ flex: 1 }}>
+            <Input placeholder="设计师姓名" />
+          </Form.Item>
+        </Flex>
+        <Flex gap="middle">
+          <Form.Item name="factory" label="工厂" style={{ flex: 1 }}>
+            <Input placeholder="工厂名称" />
+          </Form.Item>
+          <Form.Item name="color" label="颜色" style={{ flex: 1 }}>
+            <Input placeholder="颜色" />
+          </Form.Item>
+        </Flex>
+        <Form.Item name="imageUrl" label="产品图片">
+          <Input placeholder="图片链接（可选）" />
+        </Form.Item>
+        <Flex gap="middle">
+          <Form.Item name="plannedSampleDate" label="安排打样时间" style={{ flex: 1 }}>
+            <DatePicker style={{ width: "100%" }} />
+          </Form.Item>
+          <Form.Item name="requiredSampleDate" label="要求到样时间" style={{ flex: 1 }}>
+            <DatePicker style={{ width: "100%" }} />
+          </Form.Item>
+        </Flex>
+        <Typography.Text type="secondary">创建后会生成 12 个待跟进节点，并按货号自动关联已有订单；同货号重复创建会被拒绝。</Typography.Text>
+      </FormDrawer>
     </Flex>
   );
 }

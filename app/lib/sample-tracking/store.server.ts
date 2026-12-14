@@ -332,6 +332,88 @@ export function listSamples(user: User, filters: SampleFilters = {}): SampleRow[
   return mapSampleRows(found, user);
 }
 
+export type SampleCreateInput = {
+  orgId?: string;
+  itemNo: string;
+  sampleType?: string;
+  designer?: string;
+  imageUrl?: string;
+  factory?: string;
+  color?: string;
+  plannedSampleDate?: string | null;
+  requiredSampleDate?: string | null;
+};
+
+/** 产品部手动新建样品：建样品 + 12 个待跟进节点，并按货号补齐已有订单关联 */
+export function createSample(user: User, input: SampleCreateInput): SampleResult<{ id: string; itemNo: string }> {
+  if (isLeadershipUser(user)) return sampleFail("FORBIDDEN", "领导组只读，不能新建样品", 403);
+  const orgId = user.role === "admin" ? (input.orgId ?? "").trim() : (user.orgId ?? "");
+  if (!orgId) {
+    return sampleFail("FORBIDDEN", user.role === "admin" ? "请选择样品所属组织" : "你还没有加入组织，无法新建样品", 403);
+  }
+  const org = one<{ id: string; status: string }>(db(), "SELECT id,status FROM organizations WHERE id=?", orgId);
+  if (!org || org.status !== "active") return sampleFail("VALIDATION_ERROR", "组织不存在或已解散", 400);
+  if (user.role !== "admin" && user.orgId !== orgId) return sampleFail("FORBIDDEN", "不能在其他组织新建样品", 403);
+
+  const itemNo = input.itemNo.trim();
+  if (!itemNo) return sampleFail("VALIDATION_ERROR", "货号不能为空", 400);
+  const validDate = (value: string | null | undefined): boolean =>
+    !value || (/^\d{4}-\d{2}-\d{2}$/u.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime()));
+  if (!validDate(input.plannedSampleDate) || !validDate(input.requiredSampleDate)) {
+    return sampleFail("VALIDATION_ERROR", "日期格式应为 YYYY-MM-DD", 400);
+  }
+  const exists = one<{ id: string }>(db(), "SELECT id FROM sample_products WHERE org_id=? AND item_no=?", orgId, itemNo);
+  if (exists) return sampleFail("ITEM_EXISTS", `货号「${itemNo}」已存在，请直接编辑该样品`, 400);
+
+  const database = db();
+  const id = randomUUID();
+  const stamp = now();
+  database.exec("SAVEPOINT sample_create");
+  try {
+    run(
+      database,
+      `INSERT INTO sample_products(id,org_id,item_no,sample_type,designer,image_url,factory,color,
+              planned_sample_date,required_sample_date,source_file,source_sheet,source_row,import_batch_id,created_by,created_at,updated_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,'手动新建','',NULL,NULL,?,?,?)`,
+      id,
+      orgId,
+      itemNo,
+      (input.sampleType ?? "").trim(),
+      (input.designer ?? "").trim(),
+      (input.imageUrl ?? "").trim(),
+      (input.factory ?? "").trim(),
+      (input.color ?? "").trim(),
+      input.plannedSampleDate ?? null,
+      input.requiredSampleDate ?? null,
+      user.id,
+      stamp,
+      stamp,
+    );
+    for (const definition of SAMPLE_NODE_CATALOG) {
+      run(
+        database,
+        `INSERT INTO sample_nodes(id,sample_id,node_code,node_name,seq,status,due_date,completed_at,completed_by,
+                completed_by_name,remark,source_kind,updated_at)
+         VALUES(?,?,?,?,?,'pending',?,NULL,NULL,'','','mark',?)`,
+        randomUUID(),
+        id,
+        definition.code,
+        definition.label,
+        definition.seq,
+        sampleNodeDue(definition, input.requiredSampleDate ?? null),
+        stamp,
+      );
+    }
+    recomputeAnchorDue(database, id);
+    syncOrderLinksForSample(database, id, itemNo);
+    database.exec("RELEASE sample_create");
+    return sampleOk({ id, itemNo });
+  } catch (error) {
+    database.exec("ROLLBACK TO sample_create; RELEASE sample_create");
+    throw error;
+  }
+}
+
 export type SampleLinkCandidate = {
   id: string;
   itemNo: string;
