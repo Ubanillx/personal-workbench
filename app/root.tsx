@@ -27,6 +27,7 @@ import {
   MenuOutlined,
   ProfileOutlined,
   SettingOutlined,
+  TagsOutlined,
   UnorderedListOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
@@ -131,6 +132,7 @@ const NAV: NavItem[] = [
   // 「任务进展」页内含企微导入（页头抽屉），因此不再单独列出企微收件箱这一页
   { to: "/tasks", label: "任务进展", icon: <CheckSquareOutlined />, roles: ["admin", "manager", "member"] },
   { to: "/orders", label: "跟单推进", icon: <ProfileOutlined />, roles: ["admin", "manager", "member"] },
+  { to: "/samples", label: "样品跟进", icon: <TagsOutlined />, roles: ["admin", "manager", "member"] },
   { to: "/calendar", label: "日历", icon: <CalendarOutlined />, roles: ["admin", "manager", "member"] },
   { to: "/todos", label: "待办清单", icon: <UnorderedListOutlined />, roles: ["admin", "manager", "member"] },
   { to: "/notes", label: "随手记", icon: <EditOutlined />, roles: ["admin", "manager", "member"] },
@@ -146,6 +148,7 @@ const MIGRATED_PATHS = new Set([
   "/settings",
   "/tasks",
   "/orders",
+  "/samples",
   "/calendar",
   "/todos",
   "/notes",

@@ -3,6 +3,7 @@ import { orderTrackingRoutes } from "./routes.orders";
 import { orgRoutes } from "./routes.orgs";
 import { peopleRoutes } from "./routes.people";
 import { reportRoutes } from "./routes.reports";
+import { sampleTrackingRoutes } from "./routes.samples";
 import { taskRoutes } from "./routes.tasks";
 
 /**
@@ -46,6 +47,7 @@ export default [
   ...orgRoutes,
   ...taskRoutes,
   ...orderTrackingRoutes,
+  ...sampleTrackingRoutes,
   ...peopleRoutes,
   ...reportRoutes,
 ] satisfies RouteConfig;

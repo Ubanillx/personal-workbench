@@ -1,0 +1,698 @@
+import { randomUUID } from "node:crypto";
+import { db, now, one, rows, run, type Db, type User } from "../db.server";
+import { isLeadershipUser, orderVisibilityClause } from "../order-tracking/access.server";
+import { SAMPLE_NODE_CATALOG, sampleNodeDefinition, sampleNodeDue } from "./catalog";
+import { notifySampleNodeDone } from "./notify.server";
+
+/* ------------------------------------------------------------------ 类型 */
+
+export type SampleNodeRow = {
+  id: string;
+  code: string;
+  name: string;
+  seq: number;
+  status: "pending" | "done" | "skipped";
+  dueDate: string | null;
+  completedAt: string | null;
+  completedByName: string;
+  remark: string;
+  sourceKind: string;
+};
+
+export type SampleRow = {
+  id: string;
+  orgId: string;
+  orgName: string;
+  itemNo: string;
+  sampleType: string;
+  designer: string;
+  imageUrl: string;
+  factory: string;
+  color: string;
+  plannedSampleDate: string | null;
+  requiredSampleDate: string | null;
+  createdBy: string;
+  trackerName: string;
+  createdAt: string;
+  updatedAt: string;
+  nodes: SampleNodeRow[];
+  linkedOrderCount: number;
+  doneNodeCount: number;
+  access: {
+    canEdit: boolean;
+    readOnly: boolean;
+  };
+};
+
+export type SampleLinkedOrderRow = {
+  orderId: string;
+  contract: string;
+  factory: string;
+  customerName: string;
+  trackerName: string;
+  orgName: string;
+  factoryDue: string | null;
+  isFirst: boolean;
+  doneCount: number;
+  totalCount: number;
+};
+
+export type SampleEventRow = {
+  id: string;
+  action: string;
+  nodeCode: string;
+  nodeName: string;
+  fromStatus: string | null;
+  toStatus: string;
+  actorName: string;
+  detail: string;
+  createdAt: string;
+};
+
+export type OrderSampleNode = {
+  code: string;
+  name: string;
+  seq: number;
+  status: "pending" | "done" | "skipped";
+  completedAt: string | null;
+  completedByName: string;
+  remark: string;
+};
+
+export type OrderSampleProgress = {
+  sampleId: string;
+  itemNo: string;
+  sampleOrgName: string;
+  nodes: OrderSampleNode[];
+  doneCount: number;
+};
+
+export type SampleFilters = {
+  q?: string | undefined;
+  orgId?: string | undefined;
+  sampleId?: string | undefined;
+};
+
+export type SampleResult<T> = { ok: true; data: T } | { ok: false; code: string; message: string; status: number };
+
+export const sampleOk = <T>(data: T): SampleResult<T> => ({ ok: true, data });
+export const sampleFail = (code: string, message: string, status: number): SampleResult<never> => ({
+  ok: false,
+  code,
+  message,
+  status,
+});
+
+/* ------------------------------------------------------------------ 可见范围 */
+
+/**
+ * 样品可见性：产品部本组织全部；其他组织只在「货号关联到自己可见订单」时只读可见。
+ * 领导组全局只读，admin 全部。
+ */
+export function sampleVisibilityClause(user: User, alias = "s"): { clause: string; params: unknown[] } {
+  if (user.role === "admin" || isLeadershipUser(user)) return { clause: "1=1", params: [] };
+  if (!user.orgId) return { clause: "1=0", params: [] };
+  const order = orderVisibilityClause(user, "o");
+  return {
+    clause: `(${alias}.org_id=? OR EXISTS (SELECT 1 FROM sample_order_links l JOIN sales_orders o ON o.id=l.order_id WHERE l.sample_id=${alias}.id AND ${order.clause}))`,
+    params: [user.orgId, ...order.params],
+  };
+}
+
+/** 产品部本组织成员（含管理者）与 admin 可以维护样品节点；领导组只读 */
+export function canEditSample(user: User, orgId: string): boolean {
+  if (isLeadershipUser(user)) return false;
+  if (user.role === "admin") return true;
+  return Boolean(user.orgId) && user.orgId === orgId;
+}
+
+function filterClause(filters: SampleFilters): { clause: string; params: unknown[] } {
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  if (filters.sampleId) {
+    clauses.push("s.id=?");
+    params.push(filters.sampleId);
+  }
+  if (filters.orgId) {
+    clauses.push("s.org_id=?");
+    params.push(filters.orgId);
+  }
+  if (filters.q) {
+    clauses.push("(s.item_no LIKE ? OR s.designer LIKE ? OR s.factory LIKE ? OR s.color LIKE ? OR s.sample_type LIKE ?)");
+    const like = `%${filters.q}%`;
+    params.push(like, like, like, like, like);
+  }
+  return { clause: clauses.length ? clauses.join(" AND ") : "1=1", params };
+}
+
+/* ------------------------------------------------------------------ 读取 */
+
+const SAMPLE_COLUMNS = `s.id AS id, s.org_id AS orgId, org.name AS orgName, s.item_no AS itemNo,
+  s.sample_type AS sampleType, s.designer AS designer, s.image_url AS imageUrl, s.factory AS factory, s.color AS color,
+  s.planned_sample_date AS plannedSampleDate, s.required_sample_date AS requiredSampleDate,
+  s.created_by AS createdBy, COALESCE(u.name,'') AS trackerName, s.created_at AS createdAt, s.updated_at AS updatedAt`;
+
+const SAMPLE_FROM = `FROM sample_products s
+  JOIN organizations org ON org.id = s.org_id
+  LEFT JOIN users u ON u.id = s.created_by`;
+
+function loadNodes(sampleIds: string[]): Map<string, SampleNodeRow[]> {
+  const grouped = new Map<string, SampleNodeRow[]>();
+  if (!sampleIds.length) return grouped;
+  const found = rows<Record<string, unknown>>(
+    db(),
+    `SELECT id, sample_id AS sampleId, node_code AS code, node_name AS name, seq, status, due_date AS dueDate,
+            completed_at AS completedAt, completed_by_name AS completedByName, remark, source_kind AS sourceKind
+       FROM sample_nodes WHERE sample_id IN (${sampleIds.map(() => "?").join(",")}) ORDER BY sample_id, seq`,
+    ...sampleIds,
+  );
+  for (const row of found) {
+    const sampleId = String(row.sampleId);
+    const list = grouped.get(sampleId) ?? [];
+    list.push({
+      id: String(row.id),
+      code: String(row.code),
+      name: String(row.name),
+      seq: Number(row.seq),
+      status: String(row.status) as SampleNodeRow["status"],
+      dueDate: row.dueDate === null || row.dueDate === undefined ? null : String(row.dueDate),
+      completedAt: row.completedAt === null || row.completedAt === undefined ? null : String(row.completedAt),
+      completedByName: String(row.completedByName ?? ""),
+      remark: String(row.remark ?? ""),
+      sourceKind: String(row.sourceKind ?? "mark"),
+    });
+    grouped.set(sampleId, list);
+  }
+  return grouped;
+}
+
+function linkedCounts(sampleIds: string[]): Map<string, number> {
+  const stats = new Map<string, number>();
+  if (!sampleIds.length) return stats;
+  const marks = sampleIds.map(() => "?").join(",");
+  for (const row of rows<{ sampleId: string; n: number }>(
+    db(),
+    `SELECT sample_id AS sampleId, COUNT(*) AS n FROM sample_order_links WHERE sample_id IN (${marks}) GROUP BY sample_id`,
+    ...sampleIds,
+  )) {
+    stats.set(String(row.sampleId), Number(row.n));
+  }
+  return stats;
+}
+
+type FirstLinkedOrder = {
+  orderId: string;
+  contract: string;
+  factoryDue: string | null;
+  lineInspectionStatus: string | null;
+};
+
+/**
+ * 同货号的第一张订单 = 工厂合同交货期最早（空值排最后），再按导入时间、id 兜底。
+ * 样品表的「是否需要线验」由首单的销售「是否线验」节点决定：
+ * 首单未完成前 = 需要；首单完成或标不适用后 = 不需要。
+ */
+function firstLinkedOrders(sampleIds: string[]): Map<string, FirstLinkedOrder> {
+  const grouped = new Map<string, FirstLinkedOrder[]>();
+  if (!sampleIds.length) return new Map();
+  const marks = sampleIds.map(() => "?").join(",");
+  const found = rows<Record<string, unknown>>(
+    db(),
+    `SELECT l.sample_id AS sampleId, o.id AS orderId, o.customer_contract_no AS contract,
+            o.factory_contract_due AS factoryDue, o.created_at AS createdAt,
+            n.status AS lineInspectionStatus
+       FROM sample_order_links l
+       JOIN sales_orders o ON o.id = l.order_id
+       LEFT JOIN order_nodes n ON n.order_id = o.id AND n.node_code = 'line_inspection'
+      WHERE l.sample_id IN (${marks})`,
+    ...sampleIds,
+  );
+  for (const row of found) {
+    const sampleId = String(row.sampleId);
+    const list = grouped.get(sampleId) ?? [];
+    list.push({
+      orderId: String(row.orderId),
+      contract: String(row.contract),
+      factoryDue: row.factoryDue === null || row.factoryDue === undefined ? null : String(row.factoryDue),
+      lineInspectionStatus:
+        row.lineInspectionStatus === null || row.lineInspectionStatus === undefined ? null : String(row.lineInspectionStatus),
+    });
+    grouped.set(sampleId, list);
+  }
+  const first = new Map<string, FirstLinkedOrder>();
+  for (const [sampleId, list] of grouped) {
+    const sorted = list.toSorted((a, b) => {
+      const dueA = a.factoryDue ?? "9999-12-31";
+      const dueB = b.factoryDue ?? "9999-12-31";
+      return dueA === dueB ? a.orderId.localeCompare(b.orderId) : dueA.localeCompare(dueB);
+    });
+    if (sorted[0]) first.set(sampleId, sorted[0]);
+  }
+  return first;
+}
+
+function applyLineInspection(node: SampleNodeRow, first: FirstLinkedOrder | undefined): SampleNodeRow {
+  if (node.code !== "line_inspection" || !first) return node;
+  const resolved = first.lineInspectionStatus === "done" || first.lineInspectionStatus === "skipped";
+  return {
+    ...node,
+    status: resolved ? "skipped" : "pending",
+    completedAt: null,
+    completedByName: "",
+    remark: resolved ? "不需要（首单线验已完成）" : "需要（首单线验未完成）",
+  };
+}
+
+function visibleLinkedCounts(sampleIds: string[], user: User): Map<string, number> {
+  const stats = new Map<string, number>();
+  if (!sampleIds.length) return stats;
+  const marks = sampleIds.map(() => "?").join(",");
+  const orderScope = orderVisibilityClause(user, "o");
+  for (const row of rows<{ sampleId: string; n: number }>(
+    db(),
+    `SELECT l.sample_id AS sampleId, COUNT(*) AS n
+       FROM sample_order_links l JOIN sales_orders o ON o.id = l.order_id
+      WHERE l.sample_id IN (${marks}) AND ${orderScope.clause}
+      GROUP BY l.sample_id`,
+    ...sampleIds,
+    ...orderScope.params,
+  )) {
+    stats.set(String(row.sampleId), Number(row.n));
+  }
+  return stats;
+}
+
+function mapSampleRows(found: Record<string, unknown>[], user: User): SampleRow[] {
+  const ids = found.map((row) => String(row.id));
+  const nodes = loadNodes(ids);
+  const stats = linkedCounts(ids);
+  const firstOrders = firstLinkedOrders(ids);
+  const seesAllOrders = user.role === "admin" || isLeadershipUser(user);
+  const visibleStats = seesAllOrders ? stats : visibleLinkedCounts(ids, user);
+  return found.map((row) => {
+    const id = String(row.id);
+    const orgId = String(row.orgId);
+    const first = firstOrders.get(id);
+    const sampleNodes = (nodes.get(id) ?? []).map((node) => applyLineInspection(node, first));
+    const ownOrgSample = Boolean(user.orgId) && user.orgId === orgId;
+    const linkedOrderCount = ownOrgSample ? (stats.get(id) ?? 0) : (visibleStats.get(id) ?? 0);
+    return {
+      id,
+      orgId,
+      orgName: String(row.orgName ?? ""),
+      itemNo: String(row.itemNo ?? ""),
+      sampleType: String(row.sampleType ?? ""),
+      designer: String(row.designer ?? ""),
+      imageUrl: String(row.imageUrl ?? ""),
+      factory: String(row.factory ?? ""),
+      color: String(row.color ?? ""),
+      plannedSampleDate: row.plannedSampleDate === null || row.plannedSampleDate === undefined ? null : String(row.plannedSampleDate),
+      requiredSampleDate: row.requiredSampleDate === null || row.requiredSampleDate === undefined ? null : String(row.requiredSampleDate),
+      createdBy: String(row.createdBy),
+      trackerName: String(row.trackerName ?? ""),
+      createdAt: String(row.createdAt),
+      updatedAt: String(row.updatedAt),
+      nodes: sampleNodes,
+      linkedOrderCount,
+      doneNodeCount: sampleNodes.filter((node) => node.status === "done").length,
+      access: { canEdit: canEditSample(user, orgId), readOnly: isLeadershipUser(user) },
+    };
+  });
+}
+
+export function listSamples(user: User, filters: SampleFilters = {}): SampleRow[] {
+  const scope = sampleVisibilityClause(user);
+  const filter = filterClause(filters);
+  const found = rows<Record<string, unknown>>(
+    db(),
+    `SELECT ${SAMPLE_COLUMNS} ${SAMPLE_FROM} WHERE ${scope.clause} AND ${filter.clause} ORDER BY s.item_no`,
+    ...scope.params,
+    ...filter.params,
+  );
+  return mapSampleRows(found, user);
+}
+
+export type SampleLinkCandidate = {
+  id: string;
+  itemNo: string;
+  sampleType: string;
+  designer: string;
+  factory: string;
+  color: string;
+  requiredSampleDate: string | null;
+  orgName: string;
+  /** 已经关联的订单数；已关联的样品仍然保留在候选里，支持一货多单 */
+  linkedOrderCount: number;
+};
+
+/**
+ * 跟单表导入与订单详情补关联共用的样品候选：全部启用组织的样品（跨组织）。
+ * 已关联过的样品**不排除**，一个货号可以服务多张跟单表；附带已关联订单数供导入人判断。
+ */
+export function sampleLinkCandidates(limit = 500): SampleLinkCandidate[] {
+  return rows<SampleLinkCandidate>(
+    db(),
+    `SELECT s.id AS id, s.item_no AS itemNo, s.sample_type AS sampleType, s.designer AS designer,
+            s.factory AS factory, s.color AS color, s.required_sample_date AS requiredSampleDate,
+            org.name AS orgName, COUNT(l.order_id) AS linkedOrderCount
+       FROM sample_products s
+       JOIN organizations org ON org.id = s.org_id AND org.status='active'
+       LEFT JOIN sample_order_links l ON l.sample_id = s.id
+      GROUP BY s.id
+      ORDER BY linkedOrderCount, s.item_no
+      LIMIT ?`,
+    limit,
+  );
+}
+
+/**
+ * 无货号订单在详情里补关联一张样品：回填样品货号并建立关联。
+ * 同一张样品允许被多张订单选择（一个产品多个客户）。
+ * 只有订单导入人、订单所属管理者或 admin 可以操作；领导组与销售员只读。
+ */
+export function linkSampleToOrder(user: User, orderId: string, sampleId: string): SampleResult<{ itemNo: string }> {
+  if (isLeadershipUser(user)) return sampleFail("FORBIDDEN", "领导组只读，不能关联样品", 403);
+  const orderScope = orderVisibilityClause(user, "o");
+  const order = one<{ orgId: string; createdBy: string; itemNo: string }>(
+    db(),
+    `SELECT o.org_id AS orgId, o.created_by AS createdBy, o.item_no AS itemNo
+       FROM sales_orders o WHERE o.id=? AND ${orderScope.clause}`,
+    orderId,
+    ...orderScope.params,
+  );
+  if (!order) return sampleFail("NOT_FOUND", "未找到该订单", 404);
+  const allowed =
+    user.role === "admin" || order.createdBy === user.id || (user.role === "manager" && Boolean(user.orgId) && user.orgId === order.orgId);
+  if (!allowed) return sampleFail("FORBIDDEN", "只有订单导入人或管理者可以关联样品", 403);
+  if (order.itemNo.trim()) {
+    return sampleFail("VALIDATION_ERROR", "订单已有货号，样品会按货号自动关联，无需手动添加", 400);
+  }
+
+  const sample = one<{ id: string; itemNo: string }>(
+    db(),
+    `SELECT s.id AS id, s.item_no AS itemNo
+       FROM sample_products s JOIN organizations org ON org.id = s.org_id AND org.status='active'
+      WHERE s.id=?`,
+    sampleId,
+  );
+  if (!sample) return sampleFail("NOT_FOUND", "未找到该样品", 404);
+
+  const database = db();
+  database.exec("SAVEPOINT sample_link_to_order");
+  try {
+    run(database, "UPDATE sales_orders SET item_no=?, updated_at=? WHERE id=?", sample.itemNo, now(), orderId);
+    syncSampleLinksForOrder(database, orderId, sample.itemNo);
+    run(database, "DELETE FROM sample_order_links WHERE order_id=? AND source='manual'", orderId);
+    run(
+      database,
+      "INSERT OR IGNORE INTO sample_order_links(sample_id,order_id,source,matched_at) VALUES(?,?,'manual',?)",
+      sample.id,
+      orderId,
+      now(),
+    );
+    database.exec("RELEASE sample_link_to_order");
+    return sampleOk({ itemNo: sample.itemNo });
+  } catch (error) {
+    database.exec("ROLLBACK TO sample_link_to_order; RELEASE sample_link_to_order");
+    throw error;
+  }
+}
+
+export function getSample(
+  user: User,
+  sampleId: string,
+): { sample: SampleRow; orders: SampleLinkedOrderRow[]; events: SampleEventRow[] } | null {
+  const sample = listSamples(user, { sampleId })[0];
+  if (!sample) return null;
+  // 产品部本组织 / admin / 领导组看全部关联订单；销售/跟单按自己可见的订单过滤，
+  // 避免通过样品详情看到别人的合同与客户。
+  const seesAllOrders = user.role === "admin" || isLeadershipUser(user) || (Boolean(user.orgId) && user.orgId === sample.orgId);
+  const orderScope = seesAllOrders ? { clause: "1=1", params: [] } : orderVisibilityClause(user, "o");
+  const orderRows = rows<Record<string, unknown>>(
+    db(),
+    `SELECT o.id AS orderId, o.customer_contract_no AS contract, o.factory AS factory, o.customer_name AS customerName,
+            o.factory_contract_due AS factoryDue, COALESCE(t.name,'') AS trackerName, org.name AS orgName
+       FROM sample_order_links l
+       JOIN sales_orders o ON o.id = l.order_id
+       JOIN organizations org ON org.id = o.org_id
+       LEFT JOIN users t ON t.id = o.created_by
+      WHERE l.sample_id=? AND ${orderScope.clause}
+      ORDER BY (o.factory_contract_due IS NULL), o.factory_contract_due, o.created_at`,
+    sampleId,
+    ...orderScope.params,
+  );
+  const firstOrder = firstLinkedOrders([sampleId]).get(sampleId);
+  const doneNodes = sample.nodes.filter((node) => node.status === "done");
+  const doneCount = doneNodes.length;
+  const orders = orderRows.map((row) => ({
+    orderId: String(row.orderId),
+    contract: String(row.contract),
+    factory: String(row.factory ?? ""),
+    customerName: String(row.customerName ?? ""),
+    trackerName: String(row.trackerName ?? ""),
+    orgName: String(row.orgName ?? ""),
+    factoryDue: row.factoryDue === null || row.factoryDue === undefined ? null : String(row.factoryDue),
+    isFirst: firstOrder?.orderId === String(row.orderId),
+    doneCount,
+    totalCount: sample.nodes.filter((node) => node.status !== "skipped").length,
+  }));
+  const eventRows = rows<Record<string, unknown>>(
+    db(),
+    `SELECT e.id, e.action, e.node_code AS nodeCode, n.node_name AS nodeName, e.from_status AS fromStatus,
+            e.to_status AS toStatus, e.actor_name AS actorName, e.detail, e.created_at AS createdAt
+       FROM sample_node_events e LEFT JOIN sample_nodes n ON n.id = e.node_id
+      WHERE e.sample_id=? ORDER BY e.created_at DESC LIMIT 80`,
+    sampleId,
+  );
+  return {
+    sample,
+    orders,
+    events: eventRows.map((row) => ({
+      id: String(row.id),
+      action: String(row.action),
+      nodeCode: String(row.nodeCode),
+      nodeName: String(row.nodeName ?? row.nodeCode),
+      fromStatus: row.fromStatus === null || row.fromStatus === undefined ? null : String(row.fromStatus),
+      toStatus: String(row.toStatus),
+      actorName: String(row.actorName ?? ""),
+      detail: String(row.detail ?? ""),
+      createdAt: String(row.createdAt),
+    })),
+  };
+}
+
+/* ------------------------------------------------------------------ 产品部节点维护 */
+
+export type SampleNodeUpdateInput = {
+  action: "complete" | "reopen" | "skip" | "restore";
+  dueDate?: string | null;
+  remark?: string;
+};
+
+function sampleEvent(
+  database: Db,
+  sampleId: string,
+  node: { id: string; code: string },
+  action: "complete" | "reopen" | "skip" | "restore",
+  fromStatus: string | null,
+  toStatus: string,
+  actor: User,
+  detail = "",
+): void {
+  run(
+    database,
+    `INSERT INTO sample_node_events(id,sample_id,node_id,node_code,action,from_status,to_status,actor_id,actor_name,detail,created_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+    randomUUID(),
+    sampleId,
+    node.id,
+    node.code,
+    action,
+    fromStatus,
+    toStatus,
+    actor.id,
+    actor.name,
+    detail,
+    now(),
+  );
+}
+
+/** 高清图 / QA 的截止日跟着「样品是否到位」的实际完成日走；未到位时用要求到样时间估算 */
+export function recomputeAnchorDue(database: Db, sampleId: string): void {
+  const sample = one<{ requiredSampleDate: string | null }>(
+    database,
+    "SELECT required_sample_date AS requiredSampleDate FROM sample_products WHERE id=?",
+    sampleId,
+  );
+  const arrival = one<{ completedAt: string | null; completedBy: string | null }>(
+    database,
+    "SELECT completed_at AS completedAt, completed_by AS completedBy FROM sample_nodes WHERE sample_id=? AND node_code='sample_arrived'",
+    sampleId,
+  );
+  // 导入时把「样品是否到位」标成完成但不知道实际到样日，用要求到样时间估算；手工完成才用实际完成日
+  const base =
+    arrival?.completedAt && arrival.completedBy ? String(arrival.completedAt).slice(0, 10) : (sample?.requiredSampleDate ?? null);
+  for (const definition of SAMPLE_NODE_CATALOG) {
+    if (definition.anchor !== "sample_arrived") continue;
+    const due = sampleNodeDue(definition, base);
+    run(database, "UPDATE sample_nodes SET due_date=? WHERE sample_id=? AND node_code=?", due, sampleId, definition.code);
+  }
+}
+
+export function updateSampleNode(
+  user: User,
+  sampleId: string,
+  nodeCode: string,
+  input: SampleNodeUpdateInput,
+): SampleResult<{ sampleId: string }> {
+  const scope = sampleVisibilityClause(user);
+  const raw = one<{ orgId: string; itemNo: string }>(
+    db(),
+    `SELECT s.org_id AS orgId, s.item_no AS itemNo FROM sample_products s WHERE s.id=? AND ${scope.clause}`,
+    sampleId,
+    ...scope.params,
+  );
+  if (!raw) return sampleFail("NOT_FOUND", "未找到该样品", 404);
+  if (!canEditSample(user, raw.orgId)) return sampleFail("FORBIDDEN", "只有产品部本组织成员可以维护样品节点", 403);
+
+  const node = one<{ id: string; name: string; status: string }>(
+    db(),
+    "SELECT id, node_name AS name, status FROM sample_nodes WHERE sample_id=? AND node_code=?",
+    sampleId,
+    nodeCode,
+  );
+  if (!node) return sampleFail("NOT_FOUND", "未找到该节点", 404);
+  const definition = sampleNodeDefinition(nodeCode);
+  if (!definition) return sampleFail("NOT_FOUND", "未找到该节点定义", 404);
+
+  const database = db();
+  database.exec("SAVEPOINT sample_node_update");
+  try {
+    const from = String(node.status);
+    if (input.action === "complete") {
+      run(
+        database,
+        "UPDATE sample_nodes SET status='done', completed_at=?, completed_by=?, completed_by_name=?, remark=?, updated_at=? WHERE id=?",
+        now(),
+        user.id,
+        user.name,
+        input.remark ?? "",
+        now(),
+        node.id,
+      );
+      sampleEvent(database, sampleId, { id: String(node.id), code: nodeCode }, "complete", from, "done", user);
+    } else if (input.action === "reopen") {
+      run(
+        database,
+        "UPDATE sample_nodes SET status='pending', completed_at=NULL, completed_by=NULL, completed_by_name='', updated_at=? WHERE id=?",
+        now(),
+        node.id,
+      );
+      sampleEvent(database, sampleId, { id: String(node.id), code: nodeCode }, "reopen", from, "pending", user);
+    } else if (input.action === "skip") {
+      run(
+        database,
+        "UPDATE sample_nodes SET status='skipped', completed_at=NULL, completed_by=NULL, completed_by_name='', updated_at=? WHERE id=?",
+        now(),
+        node.id,
+      );
+      sampleEvent(database, sampleId, { id: String(node.id), code: nodeCode }, "skip", from, "skipped", user, "本样品不需要该节点");
+    } else {
+      run(
+        database,
+        "UPDATE sample_nodes SET status='pending', completed_at=NULL, completed_by=NULL, completed_by_name='', updated_at=? WHERE id=?",
+        now(),
+        node.id,
+      );
+      sampleEvent(database, sampleId, { id: String(node.id), code: nodeCode }, "restore", from, "pending", user, "恢复为待办");
+    }
+    if (input.dueDate !== undefined) {
+      run(database, "UPDATE sample_nodes SET due_date=? WHERE sample_id=? AND node_code=?", input.dueDate, sampleId, nodeCode);
+    }
+    recomputeAnchorDue(database, sampleId);
+    run(database, "UPDATE sample_products SET updated_at=? WHERE id=?", now(), sampleId);
+    database.exec("RELEASE sample_node_update");
+    if (input.action === "complete" && from !== "done") {
+      notifySampleNodeDone(sampleId, String(node.name), user.id, user.name);
+    }
+    return sampleOk({ sampleId });
+  } catch (error) {
+    database.exec("ROLLBACK TO sample_node_update; RELEASE sample_node_update");
+    throw error;
+  }
+}
+
+/* ------------------------------------------------------------------ 订单详情里的样品进度 */
+
+/** 订单侧直接读样品节点状态：产品部勾选完成即视为该订单的产品步骤完成，不再有二次确认 */
+export function orderSampleProgress(order: { id: string }): OrderSampleProgress[] {
+  const samples = rows<{ sampleId: string; itemNo: string; sampleOrgName: string }>(
+    db(),
+    `SELECT s.id AS sampleId, s.item_no AS itemNo, org.name AS sampleOrgName
+       FROM sample_order_links l
+       JOIN sample_products s ON s.id = l.sample_id
+       JOIN organizations org ON org.id = s.org_id
+      WHERE l.order_id=? ORDER BY s.item_no`,
+    order.id,
+  );
+  const sampleIds = samples.map((sample) => String(sample.sampleId));
+  const nodeMap = loadNodes(sampleIds);
+  const firstOrders = firstLinkedOrders(sampleIds);
+  return samples.map((sample) => {
+    const sampleId = String(sample.sampleId);
+    const nodes = (nodeMap.get(sampleId) ?? [])
+      .map((node) => applyLineInspection(node, firstOrders.get(sampleId)))
+      .map((node): OrderSampleNode => ({
+        code: node.code,
+        name: node.name,
+        seq: node.seq,
+        status: node.status,
+        completedAt: node.completedAt,
+        completedByName: node.completedByName,
+        remark: node.remark,
+      }));
+    return {
+      sampleId,
+      itemNo: String(sample.itemNo),
+      sampleOrgName: String(sample.sampleOrgName),
+      nodes,
+      doneCount: nodes.filter((node) => node.status === "done").length,
+    };
+  });
+}
+
+/* ------------------------------------------------------------------ 关联同步 */
+
+/** 订单导入/更新货号后：与同货号样品建立关联；货号清空时移除按货号生成的关联 */
+export function syncSampleLinksForOrder(database: Db, orderId: string, itemNo: string): number {
+  run(database, "DELETE FROM sample_order_links WHERE order_id=? AND source='item_no'", orderId);
+  if (!itemNo.trim()) return 0;
+  const samples = rows<{ id: string }>(database, "SELECT id FROM sample_products WHERE item_no=?", itemNo.trim());
+  for (const sample of samples) {
+    run(
+      database,
+      "INSERT OR IGNORE INTO sample_order_links(sample_id,order_id,source,matched_at) VALUES(?,?,'item_no',?)",
+      String(sample.id),
+      orderId,
+      now(),
+    );
+  }
+  return samples.length;
+}
+
+/** 样品导入/更新货号后：与同货号订单建立关联 */
+export function syncOrderLinksForSample(database: Db, sampleId: string, itemNo: string): number {
+  run(database, "DELETE FROM sample_order_links WHERE sample_id=? AND source='item_no'", sampleId);
+  if (!itemNo.trim()) return 0;
+  const orders = rows<{ id: string }>(database, "SELECT id FROM sales_orders WHERE item_no=?", itemNo.trim());
+  for (const order of orders) {
+    run(
+      database,
+      "INSERT OR IGNORE INTO sample_order_links(sample_id,order_id,source,matched_at) VALUES(?,?,'item_no',?)",
+      sampleId,
+      String(order.id),
+      now(),
+    );
+  }
+  return orders.length;
+}

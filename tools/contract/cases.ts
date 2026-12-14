@@ -742,6 +742,22 @@ export const CASES: ContractCase[] = [
     body: {},
   },
 
+  // 产品部样品跟进（035）：夹具库没有样品，列表与导出走空集边界
+  { name: "samples.list.anon", role: "anon", method: "GET", path: "/api/samples" },
+  { name: "samples.list.memberA", role: "memberA", method: "GET", path: "/api/samples" },
+  { name: "samples.list.managerA", role: "managerA", method: "GET", path: "/api/samples" },
+  { name: "samples.import.anon", role: "anon", method: "POST", path: "/api/samples/import" },
+  {
+    name: "samples.import.memberA.invalid-file",
+    role: "memberA",
+    method: "POST",
+    path: "/api/samples/import",
+    upload: { fields: {}, filename: "bad.xls", content: "not-an-excel" },
+  },
+  { name: "samples.export.anon", role: "anon", method: "GET", path: "/api/samples/export" },
+  { name: "samples.export.memberA.empty", role: "memberA", method: "GET", path: "/api/samples/export" },
+  { name: "samples.template.anon", role: "anon", method: "GET", path: "/api/samples/template" },
+
   // ---------- 任务：进度与验收（含跨组织 404、同组织越权 403） ----------
   {
     name: "tasks.progress.memberA",

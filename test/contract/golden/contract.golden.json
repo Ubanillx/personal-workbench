@@ -1,9 +1,9 @@
 {
   "meta": {
-    "generatedAt": "2026-12-10T02:41:23.071Z",
+    "generatedAt": "2026-12-10T09:32:15.844Z",
     "entry": "npm run serve",
     "node": "22.22.2",
-    "caseCount": 452
+    "caseCount": 460
   },
   "responses": [
     {
@@ -8390,6 +8390,229 @@
         "error": {
           "code": "VALIDATION_ERROR",
           "message": "缺少申请编号"
+        }
+      }
+    },
+    {
+      "name": "samples.list.anon",
+      "role": "anon",
+      "request": {
+        "method": "GET",
+        "path": "/api/samples"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "samples.list.memberA",
+      "role": "memberA",
+      "request": {
+        "method": "GET",
+        "path": "/api/samples"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "samples": []
+        }
+      }
+    },
+    {
+      "name": "samples.list.managerA",
+      "role": "managerA",
+      "request": {
+        "method": "GET",
+        "path": "/api/samples"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "samples": []
+        }
+      }
+    },
+    {
+      "name": "samples.import.anon",
+      "role": "anon",
+      "request": {
+        "method": "POST",
+        "path": "/api/samples/import"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "samples.import.memberA.invalid-file",
+      "role": "memberA",
+      "request": {
+        "method": "POST",
+        "path": "/api/samples/import",
+        "upload": "bad.xls"
+      },
+      "status": 400,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION_ERROR",
+          "message": "没有找到包含「货号」「样品类型」等字段的表头行（应位于文件前 12 行）"
+        }
+      }
+    },
+    {
+      "name": "samples.export.anon",
+      "role": "anon",
+      "request": {
+        "method": "GET",
+        "path": "/api/samples/export"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "samples.export.memberA.empty",
+      "role": "memberA",
+      "request": {
+        "method": "GET",
+        "path": "/api/samples/export"
+      },
+      "status": 400,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION_ERROR",
+          "message": "当前筛选下没有可导出的样品"
+        }
+      }
+    },
+    {
+      "name": "samples.template.anon",
+      "role": "anon",
+      "request": {
+        "method": "GET",
+        "path": "/api/samples/template"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
         }
       }
     },

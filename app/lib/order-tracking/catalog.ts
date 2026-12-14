@@ -22,6 +22,7 @@ export type OrderFieldKey =
   | "po_no"
   | "salesperson_name"
   | "customer_name"
+  | "item_no"
   | "payment_terms"
   | "factory"
   | "factory_contract_no"
@@ -62,6 +63,7 @@ export const ORDER_FIELD_DEFINITIONS: readonly OrderFieldDefinition[] = [
   { key: "factory_contract_due", label: "工厂合同交货期", required: false },
   { key: "customer_contract_etd", label: "客户合同ETD", required: false },
   { key: "special_ops", label: "特殊操作", required: false },
+  { key: "item_no", label: "货号", required: false },
 ];
 
 function node(

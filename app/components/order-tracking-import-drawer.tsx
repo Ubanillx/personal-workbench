@@ -5,6 +5,18 @@ import { DownloadOutlined, InboxOutlined } from "@ant-design/icons";
 
 type OrgOption = { id: string; name: string };
 
+type SampleCandidate = {
+  id: string;
+  itemNo: string;
+  sampleType: string;
+  designer: string;
+  factory: string;
+  color: string;
+  requiredSampleDate: string | null;
+  orgName: string;
+  linkedOrderCount: number;
+};
+
 type PreviewRow = {
   row: number;
   contract: string;
@@ -12,6 +24,8 @@ type PreviewRow = {
   salesperson: string;
   salespersonMatched: boolean;
   customer: string;
+  itemNo: string;
+  matchedSampleCount: number;
   factoryDue: string | null;
   customerEtd: string | null;
   nodesDone: number;
@@ -34,6 +48,7 @@ type Preview = {
   autoApprove: boolean;
   rows: PreviewRow[];
   failures: Array<{ row: number; reasons: string[] }>;
+  sampleCandidates: SampleCandidate[];
 };
 
 type ImportResult = {
@@ -45,10 +60,14 @@ type ImportResult = {
   createdOrders: number;
   updatedOrders: number;
   collaborationRequests: number;
+  manualLinks: number;
+  unlinkedRows: Array<{ row: number; contract: string; factory: string; reason: string }>;
   failures: Array<{ row: number; reasons: string[] }>;
   warnings: string[];
   duplicateFile: boolean;
 };
+
+type SampleChoice = { sampleId: string; replaceItemNo: boolean };
 
 type Envelope<T> = { ok?: boolean; data?: T; error?: { message?: string } };
 
@@ -69,13 +88,14 @@ export function OrderTrackingImportDrawer({
   organizations: OrgOption[];
   onImported: () => void;
 }): React.ReactElement {
-  const { message } = AntdApp.useApp();
+  const { message, modal } = AntdApp.useApp();
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [orgId, setOrgId] = useState(organizations[0]?.id ?? "");
+  const [choices, setChoices] = useState<Record<number, SampleChoice>>({});
 
   // 组织列表可能在抽屉挂载后才到（例如管理员从子页面打开）：默认选中第一个，避免预览被当成“未选组织”
   useEffect(() => {
@@ -89,18 +109,35 @@ export function OrderTrackingImportDrawer({
     setError("");
     setLoading(false);
     setOrgId(organizations[0]?.id ?? "");
+    setChoices({});
   };
   const close = (): void => {
     reset();
     onClose();
   };
 
-  const post = async (selected: File, confirm: boolean): Promise<Envelope<Preview | ImportResult> | null> => {
+  const post = async (
+    selected: File,
+    confirm: boolean,
+    selections: Record<number, SampleChoice> = {},
+  ): Promise<Envelope<Preview | ImportResult> | null> => {
     const form = new FormData();
     form.append("file", selected);
     // 预检也需要组织：管理员按组织匹配销售员账号，缺组织会被服务端判成“未选择组织”
     if (orgId) form.append("orgId", orgId);
-    if (confirm) form.append("confirm", "1");
+    if (confirm) {
+      form.append("confirm", "1");
+      form.append(
+        "sampleLinks",
+        JSON.stringify(
+          Object.entries(selections).map(([row, choice]) => ({
+            row: Number(row),
+            sampleId: choice.sampleId,
+            replaceItemNo: choice.replaceItemNo,
+          })),
+        ),
+      );
+    }
     const response = await fetch("/api/orders/import", { method: "POST", body: form });
     return (await response.json().catch(() => null)) as Envelope<Preview | ImportResult> | null;
   };
@@ -110,6 +147,7 @@ export function OrderTrackingImportDrawer({
     setPreview(null);
     setResult(null);
     setError("");
+    setChoices({});
     setLoading(true);
     try {
       const payload = await post(selected, false);
@@ -125,6 +163,31 @@ export function OrderTrackingImportDrawer({
     }
   };
 
+  const pickSample = (row: PreviewRow, sampleId: string | undefined): void => {
+    if (!sampleId) {
+      setChoices((prev) => {
+        const next = { ...prev };
+        delete next[row.row];
+        return next;
+      });
+      return;
+    }
+    const candidate = preview?.sampleCandidates.find((item) => item.id === sampleId);
+    if (!candidate) return;
+    if (row.itemNo && candidate.itemNo !== row.itemNo) {
+      modal.confirm({
+        title: "是否替换订单货号？",
+        content: `第 ${row.row} 行已有货号「${row.itemNo}」，所选样品货号为「${candidate.itemNo}」。替换后会按新货号自动关联；保留则只建立本次手动关联。`,
+        okText: "替换货号",
+        cancelText: "保留原货号",
+        onOk: () => setChoices((prev) => ({ ...prev, [row.row]: { sampleId, replaceItemNo: true } })),
+        onCancel: () => setChoices((prev) => ({ ...prev, [row.row]: { sampleId, replaceItemNo: false } })),
+      });
+      return;
+    }
+    setChoices((prev) => ({ ...prev, [row.row]: { sampleId, replaceItemNo: false } }));
+  };
+
   const confirmImport = async (): Promise<void> => {
     if (!file || !preview) return;
     if (isAdmin && !orgId) {
@@ -134,7 +197,7 @@ export function OrderTrackingImportDrawer({
     setLoading(true);
     setError("");
     try {
-      const payload = await post(file, true);
+      const payload = await post(file, true, choices);
       if (!payload?.ok || !payload.data) {
         setError(payload?.error?.message ?? "导入失败，请稍后重试");
         return;
@@ -143,18 +206,25 @@ export function OrderTrackingImportDrawer({
       setResult(imported);
       setPreview(null);
       void message.success(
-        `导入完成：成功 ${imported.successRows} 行，失败 ${imported.failedRows} 行${
-          imported.collaborationRequests ? `，协作处理 ${imported.collaborationRequests} 行` : ""
+        `导入完成：成功 ${imported.successRows} 行，失败 ${imported.failedRows} 行，手动关联样品 ${imported.manualLinks} 行${
+          imported.unlinkedRows.length ? `，未关联 ${imported.unlinkedRows.length} 行` : ""
         }`,
       );
       onImported();
-      if (!imported.failedRows) close();
+      if (!imported.failedRows && !imported.unlinkedRows.length) close();
     } catch {
       setError("网络异常，请稍后重试");
     } finally {
       setLoading(false);
     }
   };
+
+  const candidateOptions = (preview?.sampleCandidates ?? []).map((item) => ({
+    value: item.id,
+    label: `${item.itemNo} · ${item.designer || "未填设计师"} · ${item.factory || "—"} · ${item.orgName}${
+      item.linkedOrderCount ? ` · 已关联 ${item.linkedOrderCount} 单` : ""
+    }`,
+  }));
 
   const columns = [
     { title: "行号", dataIndex: "row", key: "row", width: 70 },
@@ -176,6 +246,51 @@ export function OrderTrackingImportDrawer({
         ),
     },
     { title: "客户", dataIndex: "customer", key: "customer", width: 100 },
+    {
+      title: "货号",
+      dataIndex: "itemNo",
+      key: "itemNo",
+      width: 120,
+      render: (value: string) => value || <Typography.Text type="secondary">未填</Typography.Text>,
+    },
+    {
+      title: "产品部样品",
+      key: "sample",
+      width: 290,
+      render: (_value: unknown, row: PreviewRow) => {
+        if (row.errors.length) return "—";
+        if (row.itemNo && row.matchedSampleCount > 0) {
+          return <Tag color="green">自动关联 {row.matchedSampleCount} 个样品</Tag>;
+        }
+        const choice = choices[row.row];
+        const candidate = choice ? preview?.sampleCandidates.find((item) => item.id === choice.sampleId) : null;
+        if (!preview?.sampleCandidates.length) {
+          return <Typography.Text type="secondary">暂无可选样品</Typography.Text>;
+        }
+        return (
+          <Flex vertical gap={2} style={{ width: "100%" }}>
+            <Select
+              allowClear
+              showSearch={{ optionFilterProp: "label" }}
+              placeholder="选择样品（已关联的也可选）"
+              style={{ width: 260 }}
+              value={choice?.sampleId}
+              options={candidateOptions}
+              onChange={(value) => pickSample(row, value as string | undefined)}
+            />
+            {candidate ? (
+              <Typography.Text type={choice?.replaceItemNo ? "warning" : "secondary"}>
+                {!row.itemNo
+                  ? `将回填货号 ${candidate.itemNo}`
+                  : choice?.replaceItemNo
+                    ? `货号将替换为 ${candidate.itemNo}`
+                    : "保留原货号，仅手动关联"}
+              </Typography.Text>
+            ) : null}
+          </Flex>
+        );
+      },
+    },
     { title: "工厂交期", dataIndex: "factoryDue", key: "factoryDue", width: 100, render: (value: string | null) => value ?? "—" },
     { title: "客户ETD", dataIndex: "customerEtd", key: "customerEtd", width: 100, render: (value: string | null) => value ?? "—" },
     {
@@ -207,7 +322,7 @@ export function OrderTrackingImportDrawer({
     <Drawer
       open={open}
       onClose={close}
-      size={1000}
+      size={1200}
       title="导入跟单表"
       footer={
         <Flex justify="flex-end" gap="small">
@@ -225,7 +340,9 @@ export function OrderTrackingImportDrawer({
           <Typography.Text type="secondary">
             上传亿星系统导出的《跟单跟进表》（.xls / .xlsx）：第一行分组表头、第二行字段名、第 3 行起是数据。
             导入前会校验缺列、日期非法与主键重复，失败行会带上行号与原因；确认后按每批 50 单写入。 节点状态按源表「y / 空 /
-            备注文本」生成，客户合同 ETD 与工厂合同交货期分别独立入库。
+            备注文本」生成，客户合同 ETD
+            与工厂合同交货期分别独立入库。货号没有自动匹配到样品时，可在预检表里选择一张样品（已关联过的也可继续选择），
+            确认后建立手动关联；订单没有货号会直接回填，有货号时可选择是否替换。
           </Typography.Text>
           <Button icon={<DownloadOutlined />} href="/api/orders/template">
             下载跟单表模板
@@ -287,7 +404,7 @@ export function OrderTrackingImportDrawer({
               columns={columns}
               dataSource={preview.rows}
               pagination={{ pageSize: 10, showSizeChanger: false }}
-              scroll={{ x: 1000, y: 380 }}
+              scroll={{ x: 1300, y: 380 }}
             />
           </>
         ) : null}
@@ -295,9 +412,9 @@ export function OrderTrackingImportDrawer({
         {result ? (
           <Flex vertical gap="small">
             <Alert
-              type={result.failedRows ? "warning" : "success"}
+              type={result.failedRows || result.unlinkedRows.length ? "warning" : "success"}
               showIcon
-              title={`导入完成：成功 ${result.successRows} 行（新建 ${result.createdOrders} 单 / 更新 ${result.updatedOrders} 单），失败 ${result.failedRows} 行${
+              title={`导入完成：成功 ${result.successRows} 行（新建 ${result.createdOrders} 单 / 更新 ${result.updatedOrders} 单），失败 ${result.failedRows} 行，手动关联样品 ${result.manualLinks} 行${
                 result.collaborationRequests ? `，协作处理 ${result.collaborationRequests} 行` : ""
               }`}
               {...(result.warnings.length
@@ -313,6 +430,20 @@ export function OrderTrackingImportDrawer({
                 columns={[
                   { title: "行号", dataIndex: "row", key: "row", width: 80 },
                   { title: "失败原因", key: "reasons", render: (_value, row) => row.reasons.join("；") },
+                ]}
+              />
+            ) : null}
+            {result.unlinkedRows.length ? (
+              <Table<{ row: number; contract: string; factory: string; reason: string }>
+                rowKey="row"
+                size="small"
+                pagination={false}
+                dataSource={result.unlinkedRows}
+                columns={[
+                  { title: "行号", dataIndex: "row", key: "row", width: 80 },
+                  { title: "客户合同号", dataIndex: "contract", key: "contract", width: 160 },
+                  { title: "工厂", dataIndex: "factory", key: "factory", width: 120, render: (value: string) => value || "—" },
+                  { title: "未关联原因", dataIndex: "reason", key: "reason" },
                 ]}
               />
             ) : null}
