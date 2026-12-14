@@ -6,10 +6,15 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after, before } from "node:test";
 import ExcelJS from "exceljs";
 import { db, type User } from "../../app/lib/db.server";
-import { importOrderTracking, previewOrderImport, type ImportResult } from "../../app/lib/order-tracking/import.server";
+import {
+  importOrderTracking,
+  previewOrderImport,
+  createOrderManually,
+  type ImportResult,
+} from "../../app/lib/order-tracking/import.server";
 import { updateOrderNode } from "../../app/lib/order-tracking/store.server";
 import { ORDER_FIELD_DEFINITIONS, ORDER_NODE_CATALOG } from "../../app/lib/order-tracking/catalog";
-import { listSamples, linkSampleToOrder } from "../../app/lib/sample-tracking/store.server";
+import { createSample, listSamples, linkSampleToOrder } from "../../app/lib/sample-tracking/store.server";
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "workbench-order-tracking-"));
 const databasePath = path.join(directory, "workbench.sqlite");
@@ -311,4 +316,55 @@ test("无货号订单可在详情里补关联未关联样品，并回填货号",
   assert.equal(reused.ok, true, reused.ok ? "" : reused.message);
   const linkCount = database.prepare("SELECT COUNT(*) AS n FROM sample_order_links WHERE sample_id=?").get(sampleId) as { n: number };
   assert.equal(linkCount.n, 2, "同一张样品可以继续关联其他无货号订单");
+});
+
+test("手动新建样品生成 12 个节点，并按货号关联已有订单", () => {
+  const productOrg = seedOrg("新建样品产品部");
+  const salesOrg = seedOrg("新建样品销售部");
+  const productUser = seedUser("新建样品产品", "member", productOrg);
+  const tracker = seedUser("新建样品跟单", "member", salesOrg);
+  const orderId = seedOrder(salesOrg, tracker.id, "NEW-SAMPLE-ORDER", "工厂 NS", "F-NS");
+  database.prepare("UPDATE sales_orders SET item_no='NEW-S' WHERE id=?").run(orderId);
+
+  const created = createSample(productUser, { itemNo: "NEW-S", sampleType: "自主开发", designer: "设计 A" });
+  assert.equal(created.ok, true, created.ok ? "" : created.message);
+  if (!created.ok) return;
+  const nodes = database.prepare("SELECT COUNT(*) AS n FROM sample_nodes WHERE sample_id=?").get(created.data.id) as { n: number };
+  assert.equal(nodes.n, 12);
+  const link = database.prepare("SELECT source FROM sample_order_links WHERE sample_id=? AND order_id=?").get(created.data.id, orderId) as
+    { source: string } | undefined;
+  assert.ok(link, "新建样品应按货号关联已有订单");
+
+  const duplicate = createSample(productUser, { itemNo: "NEW-S" });
+  assert.equal(duplicate.ok, false);
+  if (!duplicate.ok) assert.equal(duplicate.code, "ITEM_EXISTS");
+});
+
+test("手动新建订单生成 27 个节点，并按货号关联已有样品", () => {
+  const productOrg = seedOrg("新建订单产品部");
+  const salesOrg = seedOrg("新建订单销售部");
+  const productUser = seedUser("新建订单产品", "member", productOrg);
+  const tracker = seedUser("新建订单跟单", "member", salesOrg);
+  const stamp = new Date().toISOString();
+  const sampleId = `sample-${++seq}`;
+  database
+    .prepare("INSERT INTO sample_products(id,org_id,item_no,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?)")
+    .run(sampleId, productOrg, "NEW-O", productUser.id, stamp, stamp);
+
+  const created = createOrderManually(
+    tracker,
+    { customerContractNo: "MANUAL-ORDER", factory: "工厂 MO", factoryContractNo: "F-MO", itemNo: "NEW-O" },
+    salesOrg,
+  );
+  assert.equal(created.ok, true, created.ok ? "" : created.message);
+  if (!created.ok) return;
+  const nodes = database.prepare("SELECT COUNT(*) AS n FROM order_nodes WHERE order_id=?").get(created.data.id) as { n: number };
+  assert.equal(nodes.n, ORDER_NODE_CATALOG.length + 2, "27 个销售节点 + 2 个产品部挂载位");
+  const link = database.prepare("SELECT sample_id FROM sample_order_links WHERE order_id=?").get(created.data.id) as
+    { sample_id: string } | undefined;
+  assert.equal(link?.sample_id, sampleId);
+
+  const duplicate = createOrderManually(tracker, { customerContractNo: "MANUAL-ORDER", factoryContractNo: "F-MO" }, salesOrg);
+  assert.equal(duplicate.ok, false);
+  if (!duplicate.ok) assert.equal(duplicate.code, "ORDER_EXISTS");
 });

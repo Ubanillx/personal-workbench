@@ -13,6 +13,7 @@ import {
   Dropdown,
   Empty,
   Flex,
+  Form,
   Input,
   Progress,
   Segmented,
@@ -31,6 +32,7 @@ import {
   DownloadOutlined,
   FileExcelOutlined,
   MoreOutlined,
+  PlusOutlined,
   ReloadOutlined,
   TeamOutlined,
 } from "@ant-design/icons";
@@ -38,11 +40,13 @@ import dayjs, { type Dayjs } from "dayjs";
 import { dataTable, paginationBase } from "../components/table-layout";
 import { useServerTable } from "../components/crud-hooks";
 import { PageHeader } from "../components/page-header";
+import { FormDrawer } from "../components/crud-drawer";
 import { OrderTrackingImportDrawer } from "../components/order-tracking-import-drawer";
 import { fail, ok } from "../lib/http.server";
 import { readPayload } from "../lib/form.server";
 import { listOrganizations } from "../lib/organization.server";
 import { ORDER_NODE_CATALOG } from "../lib/order-tracking/catalog";
+import { createOrderManually } from "../lib/order-tracking/import.server";
 import { isLeadershipUser, organizationKind } from "../lib/order-tracking/access.server";
 import { listCollaborationRequests, type CollaborationRequestRow } from "../lib/order-tracking/collaboration-requests.server";
 import { listOrgReceivers } from "../lib/order-tracking/receivers.server";
@@ -84,6 +88,27 @@ const DIMENSIONS: Array<{ value: Dimension; label: string }> = [
   { value: "tracker", label: "按跟单员" },
   { value: "month", label: "按交货期月份" },
 ];
+
+type CreateOrderValues = {
+  orgId?: string;
+  customerContractNo: string;
+  poNo?: string;
+  salespersonName?: string;
+  customerName?: string;
+  itemNo?: string;
+  paymentTerms?: string;
+  factory?: string;
+  factoryContractNo?: string;
+  factoryContractDue?: Dayjs;
+  customerContractEtd?: Dayjs;
+  specialOps?: string;
+};
+
+type OrderActionData = {
+  ok: boolean;
+  data?: { id?: string; contract?: string; sampleId?: string; itemNo?: string };
+  error?: { message?: string };
+};
 
 /** 看板/卡点视图不使用摘要分页，但仍返回同形状的空页供页面类型统一 */
 const EMPTY_ORDER_PAGE: Paged<OrderSummaryRow> = {
@@ -175,6 +200,26 @@ export async function action({ request }: { request: Request }): Promise<Respons
   const user = requireUserOrRedirect(request);
   const payload = await readPayload(request);
   const intent = String(payload.intent);
+  if (intent === "create-order") {
+    const result = createOrderManually(
+      user,
+      {
+        customerContractNo: String(payload.customerContractNo ?? ""),
+        poNo: String(payload.poNo ?? ""),
+        salespersonName: String(payload.salespersonName ?? ""),
+        customerName: String(payload.customerName ?? ""),
+        itemNo: String(payload.itemNo ?? ""),
+        paymentTerms: String(payload.paymentTerms ?? ""),
+        factory: String(payload.factory ?? ""),
+        factoryContractNo: String(payload.factoryContractNo ?? ""),
+        factoryContractDue: typeof payload.factoryContractDue === "string" ? payload.factoryContractDue : null,
+        customerContractEtd: typeof payload.customerContractEtd === "string" ? payload.customerContractEtd : null,
+        specialOps: String(payload.specialOps ?? ""),
+      },
+      String(payload.orgId ?? ""),
+    );
+    return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
+  }
   if (intent === "sample-link") {
     const orderId = String(payload.orderId ?? "");
     const sampleId = String(payload.sampleId ?? "");
@@ -234,10 +279,12 @@ export default function OrdersPage(): React.ReactElement {
   const busy = navigation.state !== "idle";
   const [params, setParams] = useSearchParams();
   const revalidator = useRevalidator();
-  const fetcher = useFetcher<{ ok: boolean; error?: { message?: string } }>();
+  const fetcher = useFetcher<OrderActionData>();
   const { message } = AntdApp.useApp();
   const [importOpen, setImportOpen] = useState(false);
   const [receiverOpen, setReceiverOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createForm] = Form.useForm<CreateOrderValues>();
 
   const orderId = params.get("order");
   const detail = data.detail;
@@ -265,12 +312,39 @@ export default function OrdersPage(): React.ReactElement {
   useEffect(() => {
     if (fetcher.state !== "idle" || !fetcher.data) return;
     if (fetcher.data.ok) {
-      void message.success("已更新，汇总进度同步刷新");
+      if (fetcher.data.data?.id && fetcher.data.data.contract) {
+        void message.success(`订单 ${fetcher.data.data.contract} 已创建`);
+        setCreateOpen(false);
+        patch("order", fetcher.data.data.id);
+      } else {
+        void message.success("已更新，汇总进度同步刷新");
+      }
       revalidator.revalidate();
     } else {
       void message.error(fetcher.data.error?.message ?? "操作失败");
     }
   }, [fetcher.state, fetcher.data, message, revalidator]);
+
+  const submitCreateOrder = (values: CreateOrderValues): void => {
+    fetcher.submit(
+      {
+        intent: "create-order",
+        ...(me.role === "admin" ? { orgId: values.orgId ?? "" } : {}),
+        customerContractNo: values.customerContractNo,
+        poNo: values.poNo ?? "",
+        salespersonName: values.salespersonName ?? "",
+        customerName: values.customerName ?? "",
+        itemNo: values.itemNo ?? "",
+        paymentTerms: values.paymentTerms ?? "",
+        factory: values.factory ?? "",
+        factoryContractNo: values.factoryContractNo ?? "",
+        factoryContractDue: values.factoryContractDue ? values.factoryContractDue.format("YYYY-MM-DD") : "",
+        customerContractEtd: values.customerContractEtd ? values.customerContractEtd.format("YYYY-MM-DD") : "",
+        specialOps: values.specialOps ?? "",
+      },
+      { method: "post", encType: "application/json" },
+    );
+  };
 
   const submitNode = (
     order: OrderRow,
@@ -325,9 +399,14 @@ export default function OrdersPage(): React.ReactElement {
               </Button>
             ) : null}
             {data.leadership ? null : (
-              <Button color="primary" variant="solid" icon={<FileExcelOutlined />} onClick={() => setImportOpen(true)}>
-                导入跟单表
-              </Button>
+              <>
+                <Button icon={<FileExcelOutlined />} onClick={() => setImportOpen(true)}>
+                  导入跟单表
+                </Button>
+                <Button color="primary" variant="solid" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+                  新建订单
+                </Button>
+              </>
             )}
           </>
         }
@@ -423,6 +502,77 @@ export default function OrdersPage(): React.ReactElement {
         members={data.receiverMembers}
         onChanged={() => revalidator.revalidate()}
       />
+
+      <FormDrawer<CreateOrderValues>
+        open={createOpen}
+        title="新建订单"
+        form={createForm}
+        onCancel={() => setCreateOpen(false)}
+        onFinish={submitCreateOrder}
+        submitting={fetcher.state !== "idle"}
+        okText="创建订单"
+        width={680}
+        initialValues={me.role === "admin" && data.organizations[0] ? { orgId: data.organizations[0].id } : {}}
+        formKey={createOpen ? "create" : "closed"}
+        error={createOpen && fetcher.data && !fetcher.data.ok ? (fetcher.data.error?.message ?? "创建失败") : ""}
+      >
+        {me.role === "admin" ? (
+          <Form.Item name="orgId" label="所属组织" rules={[{ required: true, message: "请选择订单所属组织" }]}>
+            <Select options={data.organizations.map((item) => ({ value: item.id, label: item.name }))} placeholder="请选择组织" />
+          </Form.Item>
+        ) : null}
+        <Flex gap="middle">
+          <Form.Item
+            name="customerContractNo"
+            label="客户合同号"
+            style={{ flex: 1 }}
+            rules={[{ required: true, message: "请输入客户合同号" }]}
+          >
+            <Input placeholder="必填" />
+          </Form.Item>
+          <Form.Item name="poNo" label="PO号" style={{ flex: 1 }}>
+            <Input />
+          </Form.Item>
+        </Flex>
+        <Flex gap="middle">
+          <Form.Item name="salespersonName" label="销售员" style={{ flex: 1 }}>
+            <Input placeholder="按姓名匹配本组织账号" />
+          </Form.Item>
+          <Form.Item name="customerName" label="客户名" style={{ flex: 1 }}>
+            <Input />
+          </Form.Item>
+        </Flex>
+        <Flex gap="middle">
+          <Form.Item name="paymentTerms" label="付款方式" style={{ flex: 1 }}>
+            <Input placeholder="例如 T/T 30% 定金" />
+          </Form.Item>
+          <Form.Item name="specialOps" label="特殊操作" style={{ flex: 1 }}>
+            <Input />
+          </Form.Item>
+        </Flex>
+        <Flex gap="middle">
+          <Form.Item name="factory" label="工厂" style={{ flex: 1 }}>
+            <Input />
+          </Form.Item>
+          <Form.Item name="factoryContractNo" label="工厂合同号" style={{ flex: 1 }}>
+            <Input placeholder="留空时用工厂名区分" />
+          </Form.Item>
+        </Flex>
+        <Flex gap="middle">
+          <Form.Item name="factoryContractDue" label="工厂合同交货期" style={{ flex: 1 }}>
+            <DatePicker style={{ width: "100%" }} />
+          </Form.Item>
+          <Form.Item name="customerContractEtd" label="客户合同ETD" style={{ flex: 1 }}>
+            <DatePicker style={{ width: "100%" }} />
+          </Form.Item>
+        </Flex>
+        <Form.Item name="itemNo" label="货号">
+          <Input placeholder="选填；填写后自动关联产品部同货号样品" />
+        </Form.Item>
+        <Typography.Text type="secondary">
+          创建后会生成 27 个待办节点和产品部挂载位，节点责任人默认是当前账号；客户合同号 + 工厂不可重复。
+        </Typography.Text>
+      </FormDrawer>
     </Flex>
   );
 }
@@ -700,7 +850,7 @@ function SummaryTable({
           onChange={paging.onTableChange}
         />
       ) : (
-        <Empty description="还没有订单。到「任务进展」或右上角「导入跟单表」上传亿星导出的跟单表。" />
+        <Empty description="还没有订单。可以点右上角「导入跟单表」批量导入，或用「新建订单」手动录入。" />
       )}
     </Card>
   );
