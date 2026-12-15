@@ -52,6 +52,7 @@ import { listCollaborationRequests, type CollaborationRequestRow } from "../lib/
 import { listOrgReceivers } from "../lib/order-tracking/receivers.server";
 import { orderCollaborationSettingsView } from "../lib/order-tracking/settings.server";
 import {
+  deleteOrder,
   getOrder,
   listOrders,
   orderFacetsFor,
@@ -106,7 +107,7 @@ type CreateOrderValues = {
 
 type OrderActionData = {
   ok: boolean;
-  data?: { id?: string; contract?: string; sampleId?: string; itemNo?: string };
+  data?: { id?: string; contract?: string; sampleId?: string; itemNo?: string; deleted?: boolean };
   error?: { message?: string };
 };
 
@@ -171,6 +172,7 @@ export async function loader({ request }: { request: Request }) {
         detail.order.createdBy === user.id ||
         (user.role === "manager" && Boolean(user.orgId) && user.orgId === detail.order.orgId))
     : false;
+  const canDeleteOrder = canLinkSample;
   const collaboration = orderCollaborationSettingsView();
   const canManageReceivers =
     collaboration.receiverMode && user.role === "manager" && Boolean(user.orgId) && organizationKind(user.orgId) === "department";
@@ -186,6 +188,7 @@ export async function loader({ request }: { request: Request }) {
     sampleProgress,
     linkableSamples,
     canLinkSample,
+    canDeleteOrder,
     organizations: organizations.map((item) => ({ id: item.id, name: item.name })),
     leadership,
     canViewAllOrgs: user.role === "admin" || leadership,
@@ -218,6 +221,12 @@ export async function action({ request }: { request: Request }): Promise<Respons
       },
       String(payload.orgId ?? ""),
     );
+    return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
+  }
+  if (intent === "delete-order") {
+    const orderId = String(payload.orderId ?? "");
+    if (!orderId) return fail("VALIDATION_ERROR", "参数不完整", 400);
+    const result = deleteOrder(user, orderId);
     return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
   }
   if (intent === "sample-link") {
@@ -312,7 +321,10 @@ export default function OrdersPage(): React.ReactElement {
   useEffect(() => {
     if (fetcher.state !== "idle" || !fetcher.data) return;
     if (fetcher.data.ok) {
-      if (fetcher.data.data?.id && fetcher.data.data.contract) {
+      if (fetcher.data.data?.deleted) {
+        void message.success("订单已删除");
+        patch("order", null);
+      } else if (fetcher.data.data?.id && fetcher.data.data.contract) {
         void message.success(`订单 ${fetcher.data.data.contract} 已创建`);
         setCreateOpen(false);
         patch("order", fetcher.data.data.id);
@@ -366,6 +378,10 @@ export default function OrdersPage(): React.ReactElement {
 
   const submitSampleLink = (order: OrderRow, sampleId: string): void => {
     fetcher.submit({ intent: "sample-link", orderId: order.id, sampleId }, { method: "post", encType: "application/json" });
+  };
+
+  const submitDeleteOrder = (order: OrderRow): void => {
+    fetcher.submit({ intent: "delete-order", orderId: order.id }, { method: "post", encType: "application/json" });
   };
 
   const exportUrl = `/api/orders/export?${new URLSearchParams({
@@ -475,7 +491,9 @@ export default function OrdersPage(): React.ReactElement {
             sampleProgress={data.sampleProgress}
             linkableSamples={data.linkableSamples}
             canLinkSample={data.canLinkSample}
+            canDeleteOrder={data.canDeleteOrder}
             onSubmitSampleLink={submitSampleLink}
+            onDeleteOrder={submitDeleteOrder}
           />
         ) : busy ? (
           <Flex justify="center" align="center" style={{ minHeight: 240 }}>
@@ -1132,7 +1150,9 @@ function OrderDetail({
   sampleProgress,
   linkableSamples,
   canLinkSample,
+  canDeleteOrder,
   onSubmitSampleLink,
+  onDeleteOrder,
 }: {
   order: OrderRow;
   events: OrderEventRow[];
@@ -1149,7 +1169,9 @@ function OrderDetail({
   sampleProgress: OrderSampleProgress[];
   linkableSamples: SampleLinkCandidate[];
   canLinkSample: boolean;
+  canDeleteOrder: boolean;
   onSubmitSampleLink: (order: OrderRow, sampleId: string) => void;
+  onDeleteOrder: (order: OrderRow) => void;
 }): React.ReactElement {
   const salesNodes = order.nodes.filter((node) => node.department === "sales").toSorted((a, b) => a.seq - b.seq);
   const productNodes = order.nodes.filter((node) => node.department === "product").toSorted((a, b) => a.seq - b.seq);
@@ -1454,6 +1476,30 @@ function OrderDetail({
           <Typography.Text type="secondary">暂无协作成员</Typography.Text>
         )}
       </Card>
+
+      {canDeleteOrder ? (
+        <Card size="small" title="危险操作">
+          <Flex justify="space-between" align="center" gap="middle" wrap>
+            <Typography.Text type="secondary">删除订单会同时删除全部节点、操作记录、协作授权与相关通知，且无法恢复。</Typography.Text>
+            <Button
+              danger
+              disabled={busy}
+              onClick={() =>
+                modal.confirm({
+                  title: "确认删除订单？",
+                  content: `将删除「${order.contract}${order.factory ? ` · ${order.factory}` : ""}」及其全部节点和关联记录，无法恢复。`,
+                  okText: "删除",
+                  okButtonProps: { danger: true },
+                  cancelText: "取消",
+                  onOk: () => onDeleteOrder(order),
+                })
+              }
+            >
+              删除订单
+            </Button>
+          </Flex>
+        </Card>
+      ) : null}
 
       <Card size="small" title="操作记录（可追溯）">
         {events.length ? (

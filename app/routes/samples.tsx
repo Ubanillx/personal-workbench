@@ -36,6 +36,7 @@ import { listOrganizations } from "../lib/organization.server";
 import { isLeadershipUser } from "../lib/order-tracking/access.server";
 import {
   createSample,
+  deleteSample,
   getSample,
   listSamples,
   updateSampleNode,
@@ -73,6 +74,11 @@ export async function loader({ request }: { request: Request }) {
   const sampleId = url.searchParams.get("sample");
   const samples = listSamples(user, filters);
   const detail = sampleId ? getSample(user, sampleId) : null;
+  const leadership = isLeadershipUser(user);
+  const canDeleteSample = detail
+    ? !leadership &&
+      (user.role === "admin" || (user.orgId === detail.sample.orgId && (user.role === "manager" || detail.sample.createdBy === user.id)))
+    : false;
   const organizations = user.role === "admin" ? listOrganizations(user).filter((item) => item.status === "active") : [];
   const orgOptions = organizations.length
     ? organizations.map((item) => ({ id: item.id, name: item.name }))
@@ -84,8 +90,9 @@ export async function loader({ request }: { request: Request }) {
     filters,
     samples,
     detail,
+    canDeleteSample,
     organizations: orgOptions,
-    leadership: isLeadershipUser(user),
+    leadership,
   };
 }
 
@@ -105,6 +112,12 @@ export async function action({ request }: { request: Request }): Promise<Respons
       plannedSampleDate: typeof payload.plannedSampleDate === "string" ? payload.plannedSampleDate : null,
       requiredSampleDate: typeof payload.requiredSampleDate === "string" ? payload.requiredSampleDate : null,
     });
+    return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
+  }
+  if (intent === "delete-sample") {
+    const sampleId = String(payload.sampleId ?? "");
+    if (!sampleId) return fail("VALIDATION_ERROR", "参数不完整", 400);
+    const result = deleteSample(user, sampleId);
     return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
   }
   if (intent !== "node") return fail("VALIDATION_ERROR", "未知操作", 400);
@@ -136,7 +149,7 @@ type CreateSampleValues = {
 
 type SampleActionData = {
   ok: boolean;
-  data?: { sampleId?: string; id?: string; itemNo?: string };
+  data?: { sampleId?: string; id?: string; itemNo?: string; deleted?: boolean };
   error?: { message?: string };
 };
 
@@ -165,7 +178,10 @@ export default function SamplesPage(): React.ReactElement {
   useEffect(() => {
     if (fetcher.state !== "idle" || !fetcher.data) return;
     if (fetcher.data.ok) {
-      if (fetcher.data.data?.id) {
+      if (fetcher.data.data?.deleted) {
+        void message.success("样品已删除");
+        patch("sample", null);
+      } else if (fetcher.data.data?.id) {
         void message.success(`样品 ${fetcher.data.data.itemNo ?? ""} 已创建`);
         setCreateOpen(false);
       } else {
@@ -200,6 +216,10 @@ export default function SamplesPage(): React.ReactElement {
       { intent: "node", sampleId: row.id, code: node.code, action: actionName },
       { method: "post", encType: "application/json" },
     );
+  };
+
+  const submitDeleteSample = (row: SampleRow): void => {
+    fetcher.submit({ intent: "delete-sample", sampleId: row.id }, { method: "post", encType: "application/json" });
   };
 
   const exportUrl = `/api/samples/export?${new URLSearchParams({
@@ -275,7 +295,7 @@ export default function SamplesPage(): React.ReactElement {
         title="样品跟进"
         eyebrow="SAMPLE TRACKING"
         description="产品部导入《样品跟进流程》后逐节点推进；按货号关联销售跟单表，产品部勾选完成即同步到跟单推进。"
-        help="一行 = 一个样品（货号）。产品部勾选完成节点后，系统按货号找到所有关联的跟单表并通知导入人，跟单推进里的产品部样品进度会直接显示为完成，不需要销售额外确认。高清图、QA 的截止日按到样后 5 / 10 个工作日估算。"
+        help="一行 = 一个样品（货号）。产品部勾选完成节点后，系统按货号找到所有关联的跟单表并通知导入人，跟单推进里的产品部样品进度会直接显示为完成，不需要销售额外确认。QA 的截止日按到样后 10 个工作日估算。"
         extra={
           <>
             <Button icon={<ReloadOutlined />} onClick={() => revalidator.revalidate()} loading={revalidator.state !== "idle"}>
@@ -341,7 +361,13 @@ export default function SamplesPage(): React.ReactElement {
         destroyOnHidden
       >
         {detail ? (
-          <SampleDetail detail={detail} busy={fetcher.state !== "idle"} onSubmit={submitNode} />
+          <SampleDetail
+            detail={detail}
+            busy={fetcher.state !== "idle"}
+            onSubmit={submitNode}
+            canDelete={data.canDeleteSample}
+            onDelete={submitDeleteSample}
+          />
         ) : busy ? (
           <Flex justify="center" align="center" style={{ minHeight: 240 }}>
             <Spin size="large" description="正在加载样品详情…">
@@ -409,7 +435,7 @@ export default function SamplesPage(): React.ReactElement {
             <DatePicker style={{ width: "100%" }} />
           </Form.Item>
         </Flex>
-        <Typography.Text type="secondary">创建后会生成 12 个待跟进节点，并按货号自动关联已有订单；同货号重复创建会被拒绝。</Typography.Text>
+        <Typography.Text type="secondary">创建后会生成 9 个待跟进节点，并按货号自动关联已有订单；同货号重复创建会被拒绝。</Typography.Text>
       </FormDrawer>
     </Flex>
   );
@@ -421,10 +447,14 @@ function SampleDetail({
   detail,
   busy,
   onSubmit,
+  canDelete,
+  onDelete,
 }: {
   detail: SampleDetailData;
   busy: boolean;
   onSubmit: (row: SampleRow, node: SampleNodeRow, actionName: "complete" | "reopen" | "skip" | "restore") => void;
+  canDelete: boolean;
+  onDelete: (row: SampleRow) => void;
 }): React.ReactElement {
   const sample = detail.sample;
   const { modal } = AntdApp.useApp();
@@ -599,6 +629,30 @@ function SampleDetail({
           <Typography.Text type="secondary">还没有同货号的跟单表；跟单表导入时填写货号后会自动关联。</Typography.Text>
         )}
       </Card>
+
+      {canDelete ? (
+        <Card size="small" title="危险操作">
+          <Flex justify="space-between" align="center" gap="middle" wrap>
+            <Typography.Text type="secondary">删除样品会同时删除全部节点、操作记录和订单关联，且无法恢复。</Typography.Text>
+            <Button
+              danger
+              disabled={busy}
+              onClick={() =>
+                modal.confirm({
+                  title: "确认删除样品？",
+                  content: `将删除样品「${sample.itemNo}」及其全部节点和订单关联，无法恢复。`,
+                  okText: "删除",
+                  okButtonProps: { danger: true },
+                  cancelText: "取消",
+                  onOk: () => onDelete(sample),
+                })
+              }
+            >
+              删除样品
+            </Button>
+          </Flex>
+        </Card>
+      ) : null}
 
       <Card size="small" title="操作记录">
         {detail.events.length ? (

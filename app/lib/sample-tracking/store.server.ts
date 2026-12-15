@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import dayjs from "dayjs";
 import { db, now, one, rows, run, type Db, type User } from "../db.server";
 import { isLeadershipUser, orderVisibilityClause } from "../order-tracking/access.server";
 import { SAMPLE_NODE_CATALOG, sampleNodeDefinition, sampleNodeDue } from "./catalog";
@@ -344,7 +345,7 @@ export type SampleCreateInput = {
   requiredSampleDate?: string | null;
 };
 
-/** 产品部手动新建样品：建样品 + 12 个待跟进节点，并按货号补齐已有订单关联 */
+/** 产品部手动新建样品：建样品 + 9 个待跟进节点，并按货号补齐已有订单关联 */
 export function createSample(user: User, input: SampleCreateInput): SampleResult<{ id: string; itemNo: string }> {
   if (isLeadershipUser(user)) return sampleFail("FORBIDDEN", "领导组只读，不能新建样品", 403);
   const orgId = user.role === "admin" ? (input.orgId ?? "").trim() : (user.orgId ?? "");
@@ -412,6 +413,64 @@ export function createSample(user: User, input: SampleCreateInput): SampleResult
     database.exec("ROLLBACK TO sample_create; RELEASE sample_create");
     throw error;
   }
+}
+
+export type ActionableSampleNode = {
+  sampleId: string;
+  itemNo: string;
+  sampleType: string;
+  designer: string;
+  factory: string;
+  nodeCode: string;
+  nodeName: string;
+  dueDate: string | null;
+  overdueDays: number;
+  sampleOrgName: string;
+};
+
+/**
+ * 「任务进展」里的样品跟进待办：只列当前账号能维护的样品（产品部本组织 / admin）的未完成节点。
+ * 「是否需要线验」是首单派生值，不可手工完成，这里排除。
+ */
+export function actionableSampleNodes(user: User, limit = 20): ActionableSampleNode[] {
+  if (isLeadershipUser(user)) return [];
+  const scope = sampleVisibilityClause(user);
+  const clauses = [scope.clause, "s.org_id IS NOT NULL", "n.status NOT IN ('done','skipped')", "n.node_code <> 'line_inspection'"];
+  const params: unknown[] = [...scope.params];
+  if (user.role !== "admin") {
+    if (!user.orgId) return [];
+    clauses.push("s.org_id=?");
+    params.push(user.orgId);
+  }
+  const today = dayjs().format("YYYY-MM-DD");
+  return rows<Record<string, unknown>>(
+    db(),
+    `SELECT s.id AS sampleId, s.item_no AS itemNo, s.sample_type AS sampleType, s.designer AS designer,
+            s.factory AS factory, org.name AS sampleOrgName, n.node_code AS nodeCode, n.node_name AS nodeName,
+            n.due_date AS dueDate
+       FROM sample_nodes n
+       JOIN sample_products s ON s.id = n.sample_id
+       JOIN organizations org ON org.id = s.org_id
+      WHERE ${clauses.map((item) => `(${item})`).join(" AND ")}
+      ORDER BY (n.due_date IS NULL), n.due_date, s.item_no, n.seq
+      LIMIT ?`,
+    ...params,
+    limit,
+  ).map((row) => {
+    const dueDate = row.dueDate === null || row.dueDate === undefined ? null : String(row.dueDate);
+    return {
+      sampleId: String(row.sampleId),
+      itemNo: String(row.itemNo),
+      sampleType: String(row.sampleType ?? ""),
+      designer: String(row.designer ?? ""),
+      factory: String(row.factory ?? ""),
+      nodeCode: String(row.nodeCode),
+      nodeName: String(row.nodeName),
+      dueDate,
+      overdueDays: dueDate && dueDate < today ? dayjs(today).diff(dayjs(dueDate), "day") : 0,
+      sampleOrgName: String(row.sampleOrgName ?? ""),
+    };
+  });
 }
 
 export type SampleLinkCandidate = {
@@ -599,7 +658,7 @@ function sampleEvent(
   );
 }
 
-/** 高清图 / QA 的截止日跟着「样品是否到位」的实际完成日走；未到位时用要求到样时间估算 */
+/** QA 的截止日跟着「样品」节点的实际完成日走；未完成时用要求到样时间估算 */
 export function recomputeAnchorDue(database: Db, sampleId: string): void {
   const sample = one<{ requiredSampleDate: string | null }>(
     database,
@@ -611,7 +670,7 @@ export function recomputeAnchorDue(database: Db, sampleId: string): void {
     "SELECT completed_at AS completedAt, completed_by AS completedBy FROM sample_nodes WHERE sample_id=? AND node_code='sample_arrived'",
     sampleId,
   );
-  // 导入时把「样品是否到位」标成完成但不知道实际到样日，用要求到样时间估算；手工完成才用实际完成日
+  // 导入时把「样品」标成完成但不知道实际到样日，用要求到样时间估算；手工完成才用实际完成日
   const base =
     arrival?.completedAt && arrival.completedBy ? String(arrival.completedAt).slice(0, 10) : (sample?.requiredSampleDate ?? null);
   for (const definition of SAMPLE_NODE_CATALOG) {
@@ -777,4 +836,24 @@ export function syncOrderLinksForSample(database: Db, sampleId: string, itemNo: 
     );
   }
   return orders.length;
+}
+
+/**
+ * 删除样品（级联删除节点、审计与订单关联）。
+ * 只有 admin、样品创建人或样品所属组织管理者可以删除；领导组与普通成员不可删除。
+ */
+export function deleteSample(user: User, sampleId: string): SampleResult<{ deleted: true; id: string }> {
+  if (isLeadershipUser(user)) return sampleFail("FORBIDDEN", "领导组只读，不能删除样品", 403);
+  const scope = sampleVisibilityClause(user);
+  const row = one<{ orgId: string; createdBy: string }>(
+    db(),
+    `SELECT s.org_id AS orgId, s.created_by AS createdBy FROM sample_products s WHERE s.id=? AND ${scope.clause}`,
+    sampleId,
+    ...scope.params,
+  );
+  if (!row) return sampleFail("NOT_FOUND", "未找到该样品", 404);
+  const allowed = user.role === "admin" || (user.orgId === row.orgId && (user.role === "manager" || row.createdBy === user.id));
+  if (!allowed) return sampleFail("FORBIDDEN", "只有样品创建人或产品部管理者可以删除样品", 403);
+  run(db(), "DELETE FROM sample_products WHERE id=?", sampleId);
+  return sampleOk({ deleted: true, id: sampleId });
 }
