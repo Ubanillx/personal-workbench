@@ -1005,3 +1005,24 @@ export function orderAssigneeOptions(user: User): OrderAssigneeOption[] {
     };
   });
 }
+
+/**
+ * 删除订单（级联删除节点、事件、关联、协作授权、通知等）。
+ * 只有 admin、订单导入人（created_by）或订单所属组织管理者可以删除；领导组与协作方只读。
+ */
+export function deleteOrder(user: User, orderId: string): OrderResult<{ deleted: true; id: string }> {
+  if (isLeadershipUser(user)) return orderFail("FORBIDDEN", "领导组只读，不能删除订单", 403);
+  const scope = orderVisibilityClause(user, "o");
+  const row = one<{ orgId: string; createdBy: string }>(
+    db(),
+    `SELECT o.org_id AS orgId, o.created_by AS createdBy FROM sales_orders o WHERE o.id=? AND ${scope.clause}`,
+    orderId,
+    ...scope.params,
+  );
+  if (!row) return orderFail("NOT_FOUND", "未找到该订单", 404);
+  const allowed =
+    user.role === "admin" || row.createdBy === user.id || (user.role === "manager" && Boolean(user.orgId) && user.orgId === row.orgId);
+  if (!allowed) return orderFail("FORBIDDEN", "只有订单导入人或订单所属管理者可以删除订单", 403);
+  run(db(), "DELETE FROM sales_orders WHERE id=?", orderId);
+  return orderOk({ deleted: true, id: orderId });
+}

@@ -55,9 +55,11 @@ import { SelectionAlert, TableToolbar } from "../components/crud-toolbar";
 import { PageHeader } from "../components/page-header";
 import { dataTable } from "../components/table-layout";
 import { actionableOrderNodes } from "../lib/order-tracking/store.server";
+import { actionableSampleNodes } from "../lib/sample-tracking/store.server";
 import { WecomImportDrawer } from "../components/wecom-import-drawer";
 import { OrderImportDrawer } from "../components/order-import-drawer";
 import { OrderNodeInbox } from "../components/order-node-inbox";
+import { SampleNodeInbox } from "../components/sample-node-inbox";
 import { OrderTrackingImportDrawer } from "../components/order-tracking-import-drawer";
 import { TaskDimensionManager, PersonalTaskControls } from "../components/task-dimensions";
 import {
@@ -329,6 +331,7 @@ export async function loader({ request }: { request: Request }) {
     orderRules: listOrderRules(user),
     /** 跟单节点待办：与 /orders 共用 order_nodes，完成即同步汇总进度 */
     orderNodes: actionableOrderNodes(user),
+    sampleNodes: actionableSampleNodes(user),
     board: checklist ? buildDimensionBoard(user, boardTasks as TaskRow[], personal, filters.dimension ?? "all", today) : [],
     personal,
     dimension: filters.dimension ?? "all",
@@ -967,6 +970,7 @@ export default function TasksRoute(): React.ReactElement {
       {error ? <Alert type="error" showIcon title={error} /> : null}
       {list.get("task") && !selectedTask ? <Alert type="warning" showIcon title="该任务不存在，或你没有查看权限" /> : null}
 
+      <SampleNodeInbox nodes={data.sampleNodes} />
       <OrderNodeInbox nodes={data.orderNodes} />
 
       <Flex vertical gap="middle">
