@@ -1,10 +1,11 @@
 import type React from "react";
 import { useEffect, useRef } from "react";
 import { useFetcher, useRevalidator } from "react-router";
-import { App as AntdApp, Button, Card, Flex, Table, Tag, Typography } from "antd";
+import { App as AntdApp, Button, Card, Flex, Progress, Table, Tag, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import { CheckOutlined, StopOutlined } from "@ant-design/icons";
 import type { ActionableSampleNode } from "../lib/sample-tracking/store.server";
+import { dataTable } from "./table-layout";
 
 /**
  * 「任务进展」里的样品跟进待办：只列产品部当前账号能维护的未完成节点。
@@ -27,7 +28,6 @@ export function SampleNodeInbox({ nodes }: { nodes: ActionableSampleNode[] }): R
     }
   }, [fetcher.state, fetcher.data, message, revalidator]);
 
-  if (!nodes.length) return null;
   const busy = fetcher.state !== "idle";
 
   const act = (node: ActionableSampleNode, action: "complete" | "skip"): void => {
@@ -53,6 +53,7 @@ export function SampleNodeInbox({ nodes }: { nodes: ActionableSampleNode[] }): R
       ),
     },
     { title: "节点", dataIndex: "nodeName", key: "nodeName", width: 150 },
+    { title: "样品进度", key: "progress", width: 150, render: (_value, node) => <Progress percent={node.progressPercent} size="small" /> },
     {
       title: "计划日",
       dataIndex: "dueDate",
@@ -73,16 +74,19 @@ export function SampleNodeInbox({ nodes }: { nodes: ActionableSampleNode[] }): R
       key: "actions",
       width: 170,
       ellipsis: false,
-      render: (_value, node) => (
-        <Flex gap={4}>
-          <Button size="small" icon={<CheckOutlined />} disabled={busy} onClick={() => act(node, "complete")}>
-            完成
-          </Button>
-          <Button size="small" type="text" icon={<StopOutlined />} disabled={busy} onClick={() => act(node, "skip")}>
-            不适用
-          </Button>
-        </Flex>
-      ),
+      render: (_value, node) =>
+        !node.canEdit || node.nodeCode === "hd_photos" ? (
+          <Typography.Link href={`/samples?sample=${node.sampleId}`}>{node.canEdit ? "填写高清图链接" : "查看进度"}</Typography.Link>
+        ) : (
+          <Flex gap={4}>
+            <Button size="small" icon={<CheckOutlined />} disabled={busy} onClick={() => act(node, "complete")}>
+              完成
+            </Button>
+            <Button size="small" type="text" icon={<StopOutlined />} disabled={busy} onClick={() => act(node, "skip")}>
+              不适用
+            </Button>
+          </Flex>
+        ),
     },
   ];
 
@@ -101,16 +105,15 @@ export function SampleNodeInbox({ nodes }: { nodes: ActionableSampleNode[] }): R
       extra={<Typography.Link href="/samples">去样品跟进</Typography.Link>}
     >
       <Table<ActionableSampleNode>
+        {...dataTable({ columns })}
         rowKey={(node) => `${node.sampleId}:${node.nodeCode}`}
         size="small"
-        columns={columns}
         dataSource={nodes}
         pagination={false}
-        scroll={{ x: 920 }}
+        locale={{ emptyText: "暂无可见的样品跟进待办" }}
       />
       <Typography.Text type="secondary">
-        这里只显示产品部可维护的未完成节点（最多 20
-        条）；「是否需要线验」由首单自动决定，「高清图」需到样品详情填写路径/链接，都不在待办里出现。
+        显示可见样品的未完成节点（按计划日取前 20 条）；跟单可查看关联样品，产品部可更新节点。高清图需到详情填写路径或链接。
       </Typography.Text>
     </Card>
   );

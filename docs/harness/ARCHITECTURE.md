@@ -263,14 +263,20 @@ React Router 会将浏览器 `Origin: https://192.168.3.251` 与它比较，不�
 
 ### 产品部样品跟进（5，入口 `/samples`）
 
-| 方法 | 路径                    | 说明                                                                   |
-| ---- | ----------------------- | ---------------------------------------------------------------------- |
-| GET  | `/api/samples`          | 当前账号可见的样品与节点；产品部本组织全部，其他组织只见关联订单的样品 |
-| POST | `/api/samples/import`   | 《样品跟进流程》预检 / 确认导入（`.xls` / `.xlsx`，按货号幂等更新）    |
-| GET  | `/api/samples/export`   | 与源表同构的 xlsx（20 列 + 关联订单数）                                |
-| GET  | `/api/samples/template` | 下载空白样品表模板（含填写说明页）                                     |
+| 方法 | 路径                    | 说明                                                                            |
+| ---- | ----------------------- | ------------------------------------------------------------------------------- |
+| GET  | `/api/samples`          | 当前账号可见的样品与节点；产品部本组织全部，其他组织只见关联订单的样品          |
+| POST | `/api/samples/import`   | 《样品跟进流程》预检 / 确认导入（`.xls` / `.xlsx`，按组织、货号和工厂幂等更新） |
+| GET  | `/api/samples/export`   | 与源表同构的 xlsx（20 列 + 关联订单数）                                         |
+| GET  | `/api/samples/template` | 下载空白样品表模板（含填写说明页）                                              |
 
 产品部节点勾选走 `/samples` 页面 action；订单侧「产品部样品进度」直接读样品节点状态，产品部勾选即显示完成，不需要销售额外确认。
+
+`/tasks?source=samples` 的样品待办下方复用 `samplesPage` 展示可见样品概览（含已完成样品），通过独立的 `sampleOverviewQ/Page/Size` 参数搜索和分页，不调用自身 API，也不更改日常任务的筛选参数。高清图字段在订单和样品详情均显示完整可复制路径。
+
+`/tasks?source=orders` 在跟单节点待办下方通过 `orderProgressPage` 复用 `ordersPage` 的权限与分页，只返回当前页的订单摘要、下一待办、进度和异常计数。`orderOverviewQ`、`orderOverviewPage`、`orderOverviewSize` 独立于样品与日常任务；只加载当前页签的概览。
+
+`POST /orders` 的 `intent=sample-link` 支持 `sampleIds: string[]` 多选追加，兼容旧的 `sampleId`。服务端校验订单创建人 / 所属管理者 / admin 权限，并在一次事务内关联全部有效样品；无效 ID 整批失败。自动关联按货号 + 非空工厂名匹配，手动关联允许显式选择其他产品且不覆盖已有货号。产品部旧挂载节点已退役，更新返回 `NODE_RETIRED`。
 两个页面共用 `app/lib/sample-tracking/*`，完成状态与通知都落在迁移 035 的新表；详见 [`SAMPLE_TRACKING.md`](SAMPLE_TRACKING.md)。
 
 ### 通知与验收（4）
@@ -348,23 +354,23 @@ SSE 的 `notification` 事件重新鉴权并校验任务可见性；`resync` 事
 
 UI 层统一使用 **antd v6**（`antd@6.6.3` + `@ant-design/icons@6.3.4`）：`app/root.tsx` 用 `ConfigProvider`（`locale=zh_CN`、`theme.token.colorPrimary=#1677ff`）与 `AntdApp` 包裹整棵树，反馈组件一律走 `AntdApp.useApp()`。组件 API 规范、v6 差异清单与 `antd lint` 门禁见 `CODE_STYLE.md` 第 10 节。
 
-| 文件                                       | 职责                                                                                                                                                                                                |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `app/root.tsx`                             | 入口外壳：`ConfigProvider`(zh_CN + 主题) → `AntdApp` → antd `Layout`（Sider 导航 + Header 实时通知铃铛/用户/退出）+ `Outlet`                                                                        |
-| `app/routes.ts`                            | 路由表：页面 + `api` 资源路由，按域展开                                                                                                                                                             |
-| `app/routes/{login,register,password}.tsx` | 用户名密码登录页（`POST` 到本页 action → 建会话 Cookie → 重定向）                                                                                                                                   |
-| `app/routes/dashboard.tsx`                 | 首页概览（只读展板：统计卡 + 状态分布 + 到期任务 + 待办/随手记/文件；无编辑入口）                                                                                                                   |
-| `app/routes/tasks.tsx`                     | 任务列表/详情/时间线/评论/进度，以及**企微导入抽屉**、**跟单表导入抽屉**的入口（最重的页面）                                                                                                        |
-| `app/routes/orders.tsx`                    | 销售跟单：汇总表（与源表同构）、新建订单表单、六维看板、卡点视图（按负责人汇总逾期/待前置节点）、订单详情（27 节点勾选 / 改派 / 产品部挂载位 / 产品部样品进度（勾选即完成） / 操作记录 / 删除订单） |
-| `app/routes/samples.tsx`                   | 产品部样品跟进：列表（货号 / 进度 / 关联订单）、新建样品表单（无产品图片）、导入抽屉、样品详情（11 节点勾选 + 高清图路径/链接输入 + 关联订单完成进度 + 操作记录 + 删除样品）                        |
-| `app/components/wecom-import-drawer.tsx`   | 企微导入抽屉：粘贴聊天记录 → 解析 → 逐条校对 → 批量导入（调用 `/api/inbox/*`，导入完回刷任务列表）                                                                                                  |
-| `app/routes/reports.tsx`                   | 周报提交、上传新版本、审批/退回、下载（管理员无上传入口，D-46）                                                                                                                                     |
-| `app/routes/{todos,notes}.tsx`             | 待办与随手记（列表 + 行内编辑 + 删除）                                                                                                                                                              |
-| `app/routes/files.tsx`                     | 重要文件库（含可选 WebDAV 通道：「选择文件」进表单 +「浏览 WebDAV」选中即登记 / 上传，见 `WEBDAV.md`）                                                                                              |
-| `app/routes/{settings,join,review}.tsx`    | 设置页（组织/成员/账号 + 每账号一份的 WebDAV 连接 + **按组织**的周报上传目录 + **按组织**的「跟单提醒」策略 + admin 专属「跟单协作」开关，按角色显示 Tab）；验收视图                                |
-| `app/lib/*.server.ts`                      | 共用的 UI 辅助与页面级数据整形（`ui.server.ts`）                                                                                                                                                    |
-| `app/components/placeholder-page.tsx`      | 迁移期占位页组件；8/8 页面迁移完成后已无页面使用                                                                                                                                                    |
-| `app/styles/layout.css`                    | 结构性辅助类（antd 之外的少量样式）                                                                                                                                                                 |
+| 文件                                       | 职责                                                                                                                                                                         |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app/root.tsx`                             | 入口外壳：`ConfigProvider`(zh_CN + 主题) → `AntdApp` → antd `Layout`（Sider 导航 + Header 实时通知铃铛/用户/退出）+ `Outlet`                                                 |
+| `app/routes.ts`                            | 路由表：页面 + `api` 资源路由，按域展开                                                                                                                                      |
+| `app/routes/{login,register,password}.tsx` | 用户名密码登录页（`POST` 到本页 action → 建会话 Cookie → 重定向）                                                                                                            |
+| `app/routes/dashboard.tsx`                 | 首页概览（只读展板：统计卡 + 状态分布 + 到期任务 + 待办/随手记/文件；无编辑入口）                                                                                            |
+| `app/routes/tasks.tsx`                     | 任务列表/详情/时间线/评论/进度，以及**企微导入抽屉**、**跟单表导入抽屉**的入口（最重的页面）                                                                                 |
+| `app/routes/orders.tsx`                    | 销售跟单：汇总表、新建订单、六维看板、卡点视图；详情含 27 节点、改派、多样品关联与选择查看、高清图链接、操作记录及删除；不再显示产品部挂载位                                 |
+| `app/routes/samples.tsx`                   | 产品部样品跟进：列表（货号 / 进度 / 关联订单）、新建样品表单（无产品图片）、导入抽屉、样品详情（11 节点勾选 + 高清图路径/链接输入 + 关联订单完成进度 + 操作记录 + 删除样品） |
+| `app/components/wecom-import-drawer.tsx`   | 企微导入抽屉：粘贴聊天记录 → 解析 → 逐条校对 → 批量导入（调用 `/api/inbox/*`，导入完回刷任务列表）                                                                           |
+| `app/routes/reports.tsx`                   | 周报提交、上传新版本、审批/退回、下载（管理员无上传入口，D-46）                                                                                                              |
+| `app/routes/{todos,notes}.tsx`             | 待办与随手记（列表 + 行内编辑 + 删除）                                                                                                                                       |
+| `app/routes/files.tsx`                     | 重要文件库（含可选 WebDAV 通道：「选择文件」进表单 +「浏览 WebDAV」选中即登记 / 上传，见 `WEBDAV.md`）                                                                       |
+| `app/routes/{settings,join,review}.tsx`    | 设置页（组织/成员/账号 + 每账号一份的 WebDAV 连接 + **按组织**的周报上传目录 + **按组织**的「跟单提醒」策略 + admin 专属「跟单协作」开关，按角色显示 Tab）；验收视图         |
+| `app/lib/*.server.ts`                      | 共用的 UI 辅助与页面级数据整形（`ui.server.ts`）                                                                                                                             |
+| `app/components/placeholder-page.tsx`      | 迁移期占位页组件；8/8 页面迁移完成后已无页面使用                                                                                                                             |
+| `app/styles/layout.css`                    | 结构性辅助类（antd 之外的少量样式）                                                                                                                                          |
 
 **页面实现的七条约定**（完整说明与代码示例见 `FULLSTACK_MIGRATION.md` Phase 3）：loader 取数不绕 HTTP；写操作走本页 `action` 或
 已共享同一份实现的 `/api`；刷新用 `useRevalidator()`；页面用 `requireUserOrRedirect`、API 用 `requireAuth / requireManager / requireAdmin`；

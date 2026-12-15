@@ -17,7 +17,7 @@ export type SamplePreviewRow = {
   nodesDone: number;
   nodesTotal: number;
   existing: boolean;
-  /** 当前库里同货号订单数：确认导入后会全部关联 */
+  /** 当前库里同货号同工厂订单数：确认导入后会全部关联 */
   linkedOrders: number;
   errors: string[];
 };
@@ -79,8 +79,11 @@ function duplicateFileHash(orgId: string, fileHash: string): boolean {
   return Boolean(one(db(), "SELECT id FROM sample_import_batches WHERE org_id=? AND file_sha256=? LIMIT 1", orgId, fileHash));
 }
 
-function linkedOrderCount(itemNo: string): number {
-  return Number(one<{ n: number }>(db(), "SELECT COUNT(*) AS n FROM sales_orders WHERE item_no=?", itemNo)?.n ?? 0);
+function linkedOrderCount(itemNo: string, factory: string): number {
+  if (!factory.trim()) return 0;
+  return Number(
+    one<{ n: number }>(db(), "SELECT COUNT(*) AS n FROM sales_orders WHERE item_no=? AND trim(factory)=?", itemNo, factory.trim())?.n ?? 0,
+  );
 }
 
 export function previewSampleImport(user: User, buffer: Buffer, orgIdInput: string): SampleImportOutcome {
@@ -92,7 +95,15 @@ export function previewSampleImport(user: User, buffer: Buffer, orgIdInput: stri
   }
   const duplicateFile = duplicateFileHash(org.orgId, hash(buffer.toString("base64")));
   const rowsPreview: SamplePreviewRow[] = parsed.rows.map((row) => {
-    const existing = Boolean(one(db(), "SELECT id FROM sample_products WHERE org_id=? AND item_no=?", org.orgId, row.sample.itemNo));
+    const existing = Boolean(
+      one(
+        db(),
+        "SELECT id FROM sample_products WHERE org_id=? AND item_no=? AND factory=?",
+        org.orgId,
+        row.sample.itemNo,
+        row.sample.factory,
+      ),
+    );
     return {
       row: row.row,
       itemNo: row.sample.itemNo,
@@ -103,7 +114,7 @@ export function previewSampleImport(user: User, buffer: Buffer, orgIdInput: stri
       nodesDone: row.nodes.filter((node) => node.status === "done").length,
       nodesTotal: row.nodes.length,
       existing,
-      linkedOrders: row.sample.itemNo && !row.errors.length ? linkedOrderCount(row.sample.itemNo) : 0,
+      linkedOrders: row.sample.itemNo && !row.errors.length ? linkedOrderCount(row.sample.itemNo, row.sample.factory) : 0,
       errors: row.errors,
     };
   });
@@ -136,7 +147,13 @@ function upsertSample(
 ): { id: string; created: boolean; linked: number } {
   const database = db();
   const stamp = now();
-  const existing = one<{ id: string }>(database, "SELECT id FROM sample_products WHERE org_id=? AND item_no=?", orgId, row.sample.itemNo);
+  const existing = one<{ id: string }>(
+    database,
+    "SELECT id FROM sample_products WHERE org_id=? AND item_no=? AND factory=?",
+    orgId,
+    row.sample.itemNo,
+    row.sample.factory,
+  );
   let id: string;
   let created = false;
   if (existing) {

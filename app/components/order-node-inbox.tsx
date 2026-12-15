@@ -1,10 +1,11 @@
 import type React from "react";
 import { useEffect, useRef } from "react";
 import { useFetcher, useRevalidator } from "react-router";
-import { App as AntdApp, Button, Card, Flex, Table, Tag, Tooltip, Typography } from "antd";
+import { App as AntdApp, Button, Card, Flex, Progress, Table, Tag, Tooltip, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import { CheckOutlined, StopOutlined } from "@ant-design/icons";
 import type { ActionableOrderNode } from "../lib/order-tracking/store.server";
+import { dataTable } from "./table-layout";
 
 /**
  * 「任务进展」里的跟单节点待办：只列未完成 / 进行中的销售节点。
@@ -28,7 +29,6 @@ export function OrderNodeInbox({ nodes }: { nodes: ActionableOrderNode[] }): Rea
     }
   }, [fetcher.state, fetcher.data, message, revalidator]);
 
-  if (!nodes.length) return null;
   const busy = fetcher.state !== "idle";
 
   const act = (node: ActionableOrderNode, action: "complete" | "skip"): void => {
@@ -51,6 +51,7 @@ export function OrderNodeInbox({ nodes }: { nodes: ActionableOrderNode[] }): Rea
       ),
     },
     { title: "节点", dataIndex: "nodeName", key: "nodeName", width: 150 },
+    { title: "跟单进度", key: "progress", width: 150, render: (_value, node) => <Progress percent={node.progressPercent} size="small" /> },
     { title: "负责人", dataIndex: "assigneeName", key: "assigneeName", width: 110, render: (value: string) => value || "未指派" },
     {
       title: "截止",
@@ -82,10 +83,15 @@ export function OrderNodeInbox({ nodes }: { nodes: ActionableOrderNode[] }): Rea
       ellipsis: false,
       render: (_value, node) => (
         <Flex gap={4}>
-          <Button size="small" icon={<CheckOutlined />} disabled={busy || node.blocked} onClick={() => act(node, "complete")}>
+          <Button
+            size="small"
+            icon={<CheckOutlined />}
+            disabled={busy || node.blocked || !node.canEdit}
+            onClick={() => act(node, "complete")}
+          >
             完成
           </Button>
-          <Button size="small" type="text" icon={<StopOutlined />} disabled={busy} onClick={() => act(node, "skip")}>
+          <Button size="small" type="text" icon={<StopOutlined />} disabled={busy || !node.canEdit} onClick={() => act(node, "skip")}>
             不适用
           </Button>
         </Flex>
@@ -108,12 +114,12 @@ export function OrderNodeInbox({ nodes }: { nodes: ActionableOrderNode[] }): Rea
       extra={<Typography.Link href="/orders">去跟单推进</Typography.Link>}
     >
       <Table<ActionableOrderNode>
+        {...dataTable({ columns })}
         rowKey="nodeId"
         size="small"
-        columns={columns}
         dataSource={nodes}
         pagination={false}
-        scroll={{ x: 870 }}
+        locale={{ emptyText: "暂无可见的跟单节点待办" }}
       />
       <Typography.Text type="secondary">
         这里只显示未完成节点（最多 20 条）；完成或标记不适用后自动移除，并回写跟单推进的汇总进度；截止日已过的节点标红。

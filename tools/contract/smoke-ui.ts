@@ -96,6 +96,9 @@ const PAGE_MARKERS: Record<string, string[]> = {
   // 夹具库没有样品：产品部页面骨架与导入入口必须存在
   "/samples": ["样品跟进", "导入样品表", "还没有样品"],
   "/tasks": [
+    "日常任务",
+    "样品跟进（",
+    "跟单跟进（",
     "逾期任务",
     "待验收任务",
     "新建任务",
@@ -879,6 +882,72 @@ async function main(): Promise<void> {
         );
       }
     }
+
+    // 样品来源可直接打开：待办下面展示同权限的样品概览。
+    const sampleMarker = `冒烟样品概览-${stamp}`;
+    await pagePost(
+      "/samples",
+      {
+        intent: "create-sample",
+        orgId: IDS.orgAlpha,
+        itemNo: sampleMarker,
+        factory: "概览工厂",
+        designer: "概览设计师",
+        plannedSampleDate: "2026-12-15",
+        requiredSampleDate: "2026-12-25",
+      },
+      cookie,
+      true,
+    );
+    const sampleTasksHtml = await pageHtml("/tasks?source=samples", cookie);
+    check(
+      "任务进展在样品待办下方展示样品跟进情况",
+      sampleTasksHtml.indexOf("样品跟进待办") >= 0 && sampleTasksHtml.indexOf("样品跟进情况") > sampleTasksHtml.indexOf("样品跟进待办"),
+    );
+    check(
+      "样品概览显示货号、工厂、设计师及打样到样日期",
+      [sampleMarker, "概览工厂", "概览设计师", "2026-12-15", "2026-12-25", "打样 / 到样"].every((text) => sampleTasksHtml.includes(text)),
+    );
+    const otherSampleViewer = await loginAs(base, ACCOUNTS.managerB);
+    const otherSampleHtml = await pageHtml("/tasks?source=samples", otherSampleViewer.cookie);
+    check("跨组织账号不能从任务进展样品概览查看样品", otherSampleHtml.includes("样品跟进情况") && !otherSampleHtml.includes(sampleMarker));
+
+    const orderMarker = `OVERVIEW-${stamp}`;
+    for (const suffix of ["A", "B"]) {
+      await pagePost(
+        "/orders",
+        {
+          intent: "create-order",
+          orgId: IDS.orgAlpha,
+          customerContractNo: `${orderMarker}-${suffix}`,
+          factory: `概览工厂${suffix}`,
+          factoryContractDue: "2027-06-15",
+          customerContractEtd: "2027-06-25",
+        },
+        cookie,
+        true,
+      );
+    }
+    const ordersUrl = "/tasks?source=orders";
+    const orderHtml = await pageHtml(ordersUrl, cookie);
+    const overviewStart = orderHtml.indexOf("跟单推进情况");
+    const overviewHtml = orderHtml.slice(overviewStart).split("</table>")[0] ?? "";
+    check(
+      "跟单待办下方按订单汇总，不重复列出节点",
+      orderHtml.indexOf("跟单节点待办") >= 0 && overviewStart > orderHtml.indexOf("跟单节点待办") && rowKeysOf(overviewHtml).length === 2,
+    );
+    check(
+      "订单概览展示交期、下一待办和进度",
+      ["2027-06-15", "2027-06-25", "审核SC", "已完成", "概览工厂B"].every((text) => overviewHtml.includes(text)),
+    );
+    const searchedOrders = await pageHtml(`${ordersUrl}&orderOverviewQ=${orderMarker}-B`, cookie);
+    const filteredOverview = searchedOrders.split("跟单推进情况")[1]?.split("</table>")[0] ?? "";
+    check(
+      "搜索只筛选下方订单概览",
+      searchedOrders.includes(`${orderMarker}-A`) && rowKeysOf(filteredOverview).length === 1 && filteredOverview.includes("概览工厂B"),
+    );
+    const otherOrderHtml = await pageHtml(ordersUrl, otherSampleViewer.cookie);
+    check("其他组织的账号看不到未授权订单", otherOrderHtml.includes("跟单推进情况") && !otherOrderHtml.includes(orderMarker));
 
     // 回顾统计：「全部」筛选不能被解释为 owner_id='' 或日期上界=''。
     const legacyReview = await fetch(`${base}/review?range=all&ownerId=${IDS.userMemberA}`, { headers: { cookie }, redirect: "manual" });

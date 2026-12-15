@@ -198,7 +198,8 @@ export function SampleTrackingImportDrawer({
         <Flex justify="space-between" align="start" gap="middle" wrap>
           <Typography.Text type="secondary">
             上传产品部《样品跟进流程》（.xls / .xlsx）：第一行分组表头、第二行字段名、第 3 行起是数据。
-            货号必填且组织内唯一，是关联销售跟单表的媒介；节点状态按「y / 空 / 备注文本」生成，重复导入按「只补不回退」更新。
+            货号必填，同组织内按货号和工厂区分样品；同货号同工厂自动关联销售跟单表。节点状态按「y / 空 /
+            备注文本」生成，重复导入按「只补不回退」更新。
           </Typography.Text>
           <Button icon={<DownloadOutlined />} href="/api/samples/template">
             下载样品表模板
