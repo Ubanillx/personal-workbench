@@ -1,5 +1,5 @@
 import type React from "react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useFetcher, useRevalidator } from "react-router";
 import { App as AntdApp, Button, Card, Flex, Table, Tag, Tooltip, Typography } from "antd";
 import type { TableColumnsType } from "antd";
@@ -15,9 +15,11 @@ export function OrderNodeInbox({ nodes }: { nodes: ActionableOrderNode[] }): Rea
   const fetcher = useFetcher<{ ok?: boolean; error?: { message?: string } }>();
   const revalidator = useRevalidator();
   const { message } = AntdApp.useApp();
+  const handledAction = useRef<typeof fetcher.data | null>(null);
 
   useEffect(() => {
-    if (fetcher.state !== "idle" || !fetcher.data) return;
+    if (fetcher.state !== "idle" || !fetcher.data || handledAction.current === fetcher.data) return;
+    handledAction.current = fetcher.data;
     if (fetcher.data.ok) {
       void message.success("已更新，跟单推进的进度已同步");
       revalidator.revalidate();

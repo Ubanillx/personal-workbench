@@ -1,5 +1,5 @@
 import type React from "react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useFetcher, useRevalidator } from "react-router";
 import { App as AntdApp, Button, Card, Flex, Table, Tag, Typography } from "antd";
 import type { TableColumnsType } from "antd";
@@ -14,9 +14,11 @@ export function SampleNodeInbox({ nodes }: { nodes: ActionableSampleNode[] }): R
   const fetcher = useFetcher<{ ok?: boolean; error?: { message?: string } }>();
   const revalidator = useRevalidator();
   const { message } = AntdApp.useApp();
+  const handledAction = useRef<typeof fetcher.data | null>(null);
 
   useEffect(() => {
-    if (fetcher.state !== "idle" || !fetcher.data) return;
+    if (fetcher.state !== "idle" || !fetcher.data || handledAction.current === fetcher.data) return;
+    handledAction.current = fetcher.data;
     if (fetcher.data.ok) {
       void message.success("已更新，样品进度已同步");
       revalidator.revalidate();
@@ -107,7 +109,8 @@ export function SampleNodeInbox({ nodes }: { nodes: ActionableSampleNode[] }): R
         scroll={{ x: 920 }}
       />
       <Typography.Text type="secondary">
-        这里只显示产品部可维护的未完成节点（最多 20 条）；「是否需要线验」由首单自动决定，不在待办里出现。
+        这里只显示产品部可维护的未完成节点（最多 20
+        条）；「是否需要线验」由首单自动决定，「高清图」需到样品详情填写路径/链接，都不在待办里出现。
       </Typography.Text>
     </Card>
   );

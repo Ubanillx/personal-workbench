@@ -62,11 +62,13 @@ export const SAMPLE_NODE_CATALOG: readonly SampleNodeDefinition[] = [
   node("unpack", "拆包", "拆包", 2),
   node("inspect", "看样", "看样", 3),
   node("star_entry", "入星", "入星", 4),
-  node("outdoor_photos", "外拍图", "外拍图", 5),
-  node("qa", "QA", "QA（到样后10个工作日）", 6, { anchor: "sample_arrived", leadWorkdays: 10 }),
-  node("promotion", "宣传", "宣传", 7),
-  node("packaging_check", "产品/包装资料核对", "产品/包装资料核对", 8),
-  node("line_inspection", "是否需要线验", "是否需要线验", 9),
+  node("hd_photos", "高清图", "高清图（路径/链接，到样后5个工作日）", 5, { anchor: "sample_arrived", leadWorkdays: 5 }),
+  node("outdoor_photos", "外拍图", "外拍图", 6),
+  node("qa", "QA", "QA（到样后10个工作日）", 7, { anchor: "sample_arrived", leadWorkdays: 10 }),
+  node("install_drawing", "安装图", "安装图（结构确认后10个工作日）", 8),
+  node("promotion", "宣传", "宣传", 9),
+  node("packaging_check", "产品/包装资料核对", "产品/包装资料核对", 10),
+  node("line_inspection", "是否需要线验", "是否需要线验", 11),
 ];
 
 export const SAMPLE_NODE_COUNT = SAMPLE_NODE_CATALOG.length;

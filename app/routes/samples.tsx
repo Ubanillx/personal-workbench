@@ -1,5 +1,5 @@
 import type React from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useFetcher, useLoaderData, useNavigation, useRevalidator, useSearchParams } from "react-router";
 import {
   Alert,
@@ -135,6 +135,7 @@ export async function action({ request }: { request: Request }): Promise<Respons
   }
   const result = updateSampleNode(user, sampleId, code, {
     action: actionName as "complete" | "reopen" | "skip" | "restore",
+    ...(typeof payload.remark === "string" ? { remark: payload.remark } : {}),
   });
   return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
 }
@@ -146,7 +147,6 @@ type CreateSampleValues = {
   itemNo: string;
   sampleType?: string;
   designer?: string;
-  imageUrl?: string;
   factory?: string;
   color?: string;
   plannedSampleDate?: Dayjs;
@@ -170,6 +170,7 @@ export default function SamplesPage(): React.ReactElement {
   const [importOpen, setImportOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm] = Form.useForm<CreateSampleValues>();
+  const handledAction = useRef<SampleActionData | null>(null);
 
   const sampleId = params.get("sample");
   const detail = data.detail;
@@ -184,7 +185,8 @@ export default function SamplesPage(): React.ReactElement {
   };
 
   useEffect(() => {
-    if (fetcher.state !== "idle" || !fetcher.data) return;
+    if (fetcher.state !== "idle" || !fetcher.data || handledAction.current === fetcher.data) return;
+    handledAction.current = fetcher.data;
     if (fetcher.data.ok) {
       if (fetcher.data.data?.deleted) {
         void message.success("样品已删除");
@@ -208,7 +210,6 @@ export default function SamplesPage(): React.ReactElement {
         itemNo: values.itemNo,
         sampleType: values.sampleType ?? "",
         designer: values.designer ?? "",
-        imageUrl: values.imageUrl ?? "",
         factory: values.factory ?? "",
         color: values.color ?? "",
         plannedSampleDate: values.plannedSampleDate ? values.plannedSampleDate.format("YYYY-MM-DD") : "",
@@ -218,9 +219,20 @@ export default function SamplesPage(): React.ReactElement {
     );
   };
 
-  const submitNode = (row: SampleRow, node: SampleNodeRow, actionName: "complete" | "reopen" | "skip" | "restore"): void => {
+  const submitNode = (
+    row: SampleRow,
+    node: SampleNodeRow,
+    actionName: "complete" | "reopen" | "skip" | "restore",
+    remark?: string,
+  ): void => {
     fetcher.submit(
-      { intent: "node", sampleId: row.id, code: node.code, action: actionName },
+      {
+        intent: "node",
+        sampleId: row.id,
+        code: node.code,
+        action: actionName,
+        ...(remark !== undefined ? { remark } : {}),
+      },
       { method: "post", encType: "application/json" },
     );
   };
@@ -302,7 +314,7 @@ export default function SamplesPage(): React.ReactElement {
         title="样品跟进"
         eyebrow="SAMPLE TRACKING"
         description="产品部导入《样品跟进流程》后逐节点推进；按货号关联销售跟单表，产品部勾选完成即同步到跟单推进。"
-        help="一行 = 一个样品（货号）。产品部勾选完成节点后，系统按货号找到所有关联的跟单表并通知导入人，跟单推进里的产品部样品进度会直接显示为完成，不需要销售额外确认。QA 的截止日按到样后 10 个工作日估算。"
+        help="一行 = 一个样品（货号）。产品部勾选完成节点后，系统按货号找到所有关联的跟单表并通知导入人，跟单推进里的产品部样品进度会直接显示为完成，不需要销售额外确认。高清图需填写路径或链接，截止日按到样后 5 个工作日；QA 按到样后 10 个工作日估算。"
         extra={
           <>
             <Button icon={<ReloadOutlined />} onClick={() => revalidator.revalidate()} loading={revalidator.state !== "idle"}>
@@ -436,9 +448,6 @@ export default function SamplesPage(): React.ReactElement {
             <Input placeholder="颜色" />
           </Form.Item>
         </Flex>
-        <Form.Item name="imageUrl" label="产品图片">
-          <Input placeholder="图片链接（可选）" />
-        </Form.Item>
         <Flex gap="middle">
           <Form.Item name="plannedSampleDate" label="安排打样时间" style={{ flex: 1 }}>
             <DatePicker style={{ width: "100%" }} />
@@ -447,13 +456,60 @@ export default function SamplesPage(): React.ReactElement {
             <DatePicker style={{ width: "100%" }} />
           </Form.Item>
         </Flex>
-        <Typography.Text type="secondary">创建后会生成 9 个待跟进节点，并按货号自动关联已有订单；同货号重复创建会被拒绝。</Typography.Text>
+        <Typography.Text type="secondary">创建后会生成 11 个待跟进节点，并按货号自动关联已有订单；同货号重复创建会被拒绝。</Typography.Text>
       </FormDrawer>
     </Flex>
   );
 }
 
 /* ------------------------------------------------------------------ 详情 */
+
+function SampleLinkNodeRow({
+  node,
+  editable,
+  busy,
+  onSave,
+}: {
+  node: SampleNodeRow;
+  editable: boolean;
+  busy: boolean;
+  onSave: (value: string) => void;
+}): React.ReactElement {
+  const [value, setValue] = useState(node.remark);
+  useEffect(() => {
+    setValue(node.remark);
+  }, [node.remark]);
+  const next = value.trim();
+  const currentDone = node.status === "done";
+  const nextDone = next.length > 0;
+  const disableSave = !editable || busy || (next === node.remark.trim() && nextDone === currentDone);
+  return (
+    <Flex vertical gap={6} style={{ padding: "8px 0", borderBottom: "1px solid var(--ant-color-split)" }}>
+      <Flex align="center" justify="space-between" gap="small" wrap>
+        <Space size="small" wrap>
+          <Typography.Text strong>{node.name}</Typography.Text>
+          {node.dueDate ? <Typography.Text type="secondary">计划 {node.dueDate}</Typography.Text> : null}
+        </Space>
+        <Tag color={currentDone ? "success" : "default"}>{currentDone ? "已填写" : "待填写"}</Tag>
+      </Flex>
+      <Space.Compact style={{ width: "100%" }}>
+        <Input
+          value={value}
+          disabled={!editable}
+          placeholder="输入高清图路径或链接，例如 https://... 或 \\\\NAS\\图片\\a.jpg"
+          onChange={(event) => setValue(event.target.value)}
+          allowClear={editable}
+        />
+        <Button type="primary" loading={busy} disabled={disableSave} onClick={() => onSave(next)}>
+          保存
+        </Button>
+      </Space.Compact>
+      <Typography.Text type="secondary">
+        保存路径/链接后自动标记已完成，清空保存会恢复待跟进；高清图截止日按到样后 5 个工作日估算。
+      </Typography.Text>
+    </Flex>
+  );
+}
 
 function SampleDetail({
   detail,
@@ -464,7 +520,7 @@ function SampleDetail({
 }: {
   detail: SampleDetailData;
   busy: boolean;
-  onSubmit: (row: SampleRow, node: SampleNodeRow, actionName: "complete" | "reopen" | "skip" | "restore") => void;
+  onSubmit: (row: SampleRow, node: SampleNodeRow, actionName: "complete" | "reopen" | "skip" | "restore", remark?: string) => void;
   canDelete: boolean;
   onDelete: (row: SampleRow) => void;
 }): React.ReactElement {
@@ -514,6 +570,17 @@ function SampleDetail({
       >
         <Flex vertical>
           {sample.nodes.map((node) => {
+            if (node.code === "hd_photos") {
+              return (
+                <SampleLinkNodeRow
+                  key={node.code}
+                  node={node}
+                  editable={editable}
+                  busy={busy}
+                  onSave={(value) => onSubmit(sample, node, value ? "complete" : "reopen", value)}
+                />
+              );
+            }
             const tone = nodeTone(node);
             const meta = [
               node.dueDate ? `计划 ${node.dueDate}` : "",

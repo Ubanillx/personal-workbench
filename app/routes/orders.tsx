@@ -1,5 +1,5 @@
 import type React from "react";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useFetcher, useLoaderData, useNavigation, useRevalidator, useSearchParams } from "react-router";
 import {
   Alert,
@@ -312,6 +312,7 @@ export default function OrdersPage(): React.ReactElement {
   const [receiverOpen, setReceiverOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm] = Form.useForm<CreateOrderValues>();
+  const handledAction = useRef<OrderActionData | null>(null);
 
   const orderId = params.get("order");
   const detail = data.detail;
@@ -337,7 +338,8 @@ export default function OrdersPage(): React.ReactElement {
     patchMany([...FILTER_KEYS.map((key) => [key, null] as [string, string | null]), ["from", null], ["view", fromBoard ? "board" : null]]);
 
   useEffect(() => {
-    if (fetcher.state !== "idle" || !fetcher.data) return;
+    if (fetcher.state !== "idle" || !fetcher.data || handledAction.current === fetcher.data) return;
+    handledAction.current = fetcher.data;
     if (fetcher.data.ok) {
       if (fetcher.data.data?.deleted) {
         void message.success("订单已删除");

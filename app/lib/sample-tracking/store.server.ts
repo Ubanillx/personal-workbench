@@ -376,7 +376,7 @@ export type SampleCreateInput = {
   requiredSampleDate?: string | null;
 };
 
-/** 产品部手动新建样品：建样品 + 9 个待跟进节点，并按货号补齐已有订单关联 */
+/** 产品部手动新建样品：建样品 + 11 个待跟进节点，并按货号补齐已有订单关联 */
 export function createSample(user: User, input: SampleCreateInput): SampleResult<{ id: string; itemNo: string }> {
   if (isLeadershipUser(user)) return sampleFail("FORBIDDEN", "领导组只读，不能新建样品", 403);
   const orgId = user.role === "admin" ? (input.orgId ?? "").trim() : (user.orgId ?? "");
@@ -461,12 +461,17 @@ export type ActionableSampleNode = {
 
 /**
  * 「任务进展」里的样品跟进待办：只列当前账号能维护的样品（产品部本组织 / admin）的未完成节点。
- * 「是否需要线验」是首单派生值，不可手工完成，这里排除。
+ * 「是否需要线验」是首单派生值，「高清图」需要填写路径/链接，都不适合直接勾完成，这里排除。
  */
 export function actionableSampleNodes(user: User, limit = 20): ActionableSampleNode[] {
   if (isLeadershipUser(user)) return [];
   const scope = sampleVisibilityClause(user);
-  const clauses = [scope.clause, "s.org_id IS NOT NULL", "n.status NOT IN ('done','skipped')", "n.node_code <> 'line_inspection'"];
+  const clauses = [
+    scope.clause,
+    "s.org_id IS NOT NULL",
+    "n.status NOT IN ('done','skipped')",
+    "n.node_code NOT IN ('line_inspection','hd_photos')",
+  ];
   const params: unknown[] = [...scope.params];
   if (user.role !== "admin") {
     if (!user.orgId) return [];
@@ -689,7 +694,7 @@ function sampleEvent(
   );
 }
 
-/** QA 的截止日跟着「样品」节点的实际完成日走；未完成时用要求到样时间估算 */
+/** 高清图 / QA 的截止日跟着「样品」节点的实际完成日走；未完成时用要求到样时间估算 */
 export function recomputeAnchorDue(database: Db, sampleId: string): void {
   const sample = one<{ requiredSampleDate: string | null }>(
     database,
@@ -756,7 +761,7 @@ export function updateSampleNode(
     } else if (input.action === "reopen") {
       run(
         database,
-        "UPDATE sample_nodes SET status='pending', completed_at=NULL, completed_by=NULL, completed_by_name='', updated_at=? WHERE id=?",
+        "UPDATE sample_nodes SET status='pending', completed_at=NULL, completed_by=NULL, completed_by_name='', remark='', updated_at=? WHERE id=?",
         now(),
         node.id,
       );
@@ -772,7 +777,7 @@ export function updateSampleNode(
     } else {
       run(
         database,
-        "UPDATE sample_nodes SET status='pending', completed_at=NULL, completed_by=NULL, completed_by_name='', updated_at=? WHERE id=?",
+        "UPDATE sample_nodes SET status='pending', completed_at=NULL, completed_by=NULL, completed_by_name='', remark='', updated_at=? WHERE id=?",
         now(),
         node.id,
       );
