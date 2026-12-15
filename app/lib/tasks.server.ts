@@ -111,7 +111,7 @@ export type TaskFilters = {
  * 筛选条件 → WHERE。`visible()`（接口与概览页要的全量）与 `visiblePage()`（页面的一页）**共用这一份**：
  * 分页之后「列表里看见的」和「统计里数出来的」必须是同一批数据，条件各写一份就必然对不上。
  */
-function taskWhere(user: User, filters: TaskFilters): { where: string; params: string[] } {
+export function taskWhere(user: User, filters: TaskFilters): { where: string; params: string[] } {
   const { clauses, params } = visibilityClauses(user);
   if (filters.dimension && filters.dimension !== "all") {
     if (filters.dimension === "unclassified") {
@@ -222,13 +222,21 @@ export function hasVisibleFingerprint(database: Db, user: User, orgId: string, f
 }
 
 /** 任务列表的一页（服务端筛选 + 排序 + 分页；页面只拿到当页的行） */
-export function visiblePage(database: Db, user: User, filters: TaskFilters, paging: Paging, sort: SortSpec): Paged<TaskView> {
+export function visiblePage(
+  database: Db,
+  user: User,
+  filters: TaskFilters,
+  paging: Paging,
+  sort: SortSpec,
+  knownTotal?: number,
+): Paged<TaskView> {
   const { where, params } = taskWhere(user, filters);
   return pageOf<TaskView>({
     database,
     select: SELECT_TASK,
+    ...(knownTotal === undefined ? {} : { knownTotal }),
     source: TASK_SOURCE,
-    where,
+    where: !filters.includeArchived && sort.key === "updatedAt" ? `${where} AND t.updated_at IS NOT NULL` : where,
     params,
     paging,
     sort,

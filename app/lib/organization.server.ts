@@ -684,7 +684,7 @@ export function inviteMember(user: User, orgId: string, accountId: string): OrgS
 
 /* --------------------------------------------------------------- 申请 */
 
-export function listJoinRequests(user: User, options: { status?: string; orgId?: string } = {}): JoinRequest[] {
+export function listJoinRequests(user: User, options: { status?: string; orgId?: string; history?: boolean } = {}): JoinRequest[] {
   const clauses: string[] = [];
   const params: unknown[] = [];
   if (user.role === "admin") {
@@ -705,6 +705,13 @@ export function listJoinRequests(user: User, options: { status?: string; orgId?:
     params.push(options.status);
   }
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  if (options.history) {
+    return rows<JoinRequest>(
+      db(),
+      `${REQUEST_SELECT} ${where} ${where ? "AND" : "WHERE"} r.status <> 'pending' ORDER BY r.created_at DESC LIMIT 20`,
+      ...params,
+    );
+  }
   return rows<JoinRequest>(db(), `${REQUEST_SELECT} ${where} ORDER BY r.created_at DESC LIMIT 200`, ...params);
 }
 

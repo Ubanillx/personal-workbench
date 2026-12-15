@@ -55,7 +55,7 @@ export type TodoFilters = {
  * 筛选条件 → WHERE。`listTodos()`（`/api/todos` 要的全量）与 `todosPage()`（页面的一页）
  * **共用这一份**，接口与列表的筛选口径不可能不一致。
  */
-function todoWhere(user: User, filters: TodoFilters): { where: string; params: string[] } {
+export function todoWhere(user: User, filters: TodoFilters): { where: string; params: string[] } {
   const { clauses, params } = personalClauses(user);
   // 管理员的组织筛选器（D-28）。非管理员带上别人的组织也只会得到空列表，不会越权。
   if (filters.orgFilter) {
@@ -81,6 +81,17 @@ function todoWhere(user: User, filters: TodoFilters): { where: string; params: s
     }
   }
   return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", params };
+}
+
+export function calendarTodos(user: User, from: string, to: string) {
+  const { where, params } = todoWhere(user, {});
+  return rows(
+    db(),
+    `SELECT id, content, todo_date AS todoDate, is_completed AS isCompleted FROM todos ${where} AND todo_date BETWEEN ? AND ?`,
+    ...params,
+    from,
+    to,
+  );
 }
 
 export function listTodos(user: User, orgFilter?: string | null): Record<string, unknown>[] {

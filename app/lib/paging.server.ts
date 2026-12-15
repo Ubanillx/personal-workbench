@@ -128,6 +128,7 @@ export function orderOf(options: { sortable: SortableColumns; sort: SortSpec; ti
  */
 export function pageOf<T>(
   options: ListSource & {
+    knownTotal?: number;
     selectParams?: unknown[];
     /** 本次实际采用的排序：跟着结果一起回给页面，表头箭头据此渲染（页面不再维护第二份排序状态） */
     sort: SortSpec;
@@ -137,7 +138,7 @@ export function pageOf<T>(
   },
 ): Paged<T> {
   const { database, select, source, where, params, selectParams = [], sort, order, paging, map } = options;
-  const total = Number(one<{ n: number }>(database, `SELECT COUNT(*) AS n ${source} ${where}`, ...params)?.n ?? 0);
+  const total = options.knownTotal ?? Number(one<{ n: number }>(database, `SELECT COUNT(*) AS n ${source} ${where}`, ...params)?.n ?? 0);
   // 越界钳到末页：`total=0` 时末页是第 1 页（空表也显示「共 0 条」，而不是「第 0 页」）
   const page = Math.min(Math.max(1, paging.page), Math.max(1, Math.ceil(total / paging.size)));
   const offset = (page - 1) * paging.size;

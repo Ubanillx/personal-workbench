@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Paging } from "../paging";
 import dayjs from "dayjs";
 import { db, now, one, rows, run, type Db, type User } from "../db.server";
 import { isLeadershipUser, orderVisibilityClause } from "../order-tracking/access.server";
@@ -331,6 +332,36 @@ export function listSamples(user: User, filters: SampleFilters = {}): SampleRow[
     ...filter.params,
   );
   return mapSampleRows(found, user);
+}
+
+export function samplesPage(user: User, filters: SampleFilters, paging: Paging) {
+  const scope = sampleVisibilityClause(user);
+  const filter = filterClause(filters);
+  const source = `${SAMPLE_FROM} WHERE ${scope.clause} AND ${filter.clause}`;
+  const params = [...scope.params, ...filter.params];
+  const total = Number(one<{ n: number }>(db(), `SELECT COUNT(*) AS n ${source}`, ...params)?.n ?? 0);
+  const page = Math.min(paging.page, Math.max(1, Math.ceil(total / paging.size)));
+  const found = rows<Record<string, unknown>>(
+    db(),
+    `SELECT ${SAMPLE_COLUMNS} ${source} ORDER BY s.item_no, s.id LIMIT ? OFFSET ?`,
+    ...params,
+    paging.size,
+    (page - 1) * paging.size,
+  );
+  const summaries = mapSampleRows(found, user).map((sample) => ({
+    id: sample.id,
+    itemNo: sample.itemNo,
+    linkedOrderCount: sample.linkedOrderCount,
+    sampleType: sample.sampleType,
+    designer: sample.designer,
+    factory: sample.factory,
+    color: sample.color,
+    plannedSampleDate: sample.plannedSampleDate,
+    requiredSampleDate: sample.requiredSampleDate,
+    doneNodeCount: sample.doneNodeCount,
+    applicable: sample.nodes.filter((node) => node.status !== "skipped").length,
+  }));
+  return { rows: summaries, total, page, size: paging.size, sort: { key: "itemNo", direction: "asc" as const } };
 }
 
 export type SampleCreateInput = {

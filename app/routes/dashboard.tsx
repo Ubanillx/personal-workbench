@@ -14,16 +14,13 @@ import {
 import dayjs from "dayjs";
 import type { TaskPriority, TaskStatus } from "../../shared/types/domain";
 import { PageHeader } from "../components/page-header";
-import { dashboardBoard, dashboardData, dashboardScopeLabel } from "../lib/dashboard.server";
+import { dashboardOverview, dashboardScopeLabel } from "../lib/dashboard.server";
 import { requireUserOrRedirect } from "../lib/ui.server";
 
 /**
  * 概览页：**只读展板**，不提供任何编辑入口（新增待办快捷表单已移除，见 D-40）。
  *
  * 数据全部来自 `app/lib/dashboard.server.ts`：
- * - `dashboardData(user)` 是与 `GET /api/dashboard` 共用的基础数据（任务 / 待办 / 随手记 + 统计）；
- * - `dashboardBoard(user, data)` 在同一份基础数据上派生只读展板（逾期与临期任务、今日待办、
- *   任务状态分布、最近随手记、最近文件、未读通知），**不额外重查任务/待办/随手记**。
  *
  * `requireUserOrRedirect` 已含三道页面门禁（未登录 → /login?redirectTo=…；待改密 → /password；
  * 未入组 → /join，D-34），数据范围文案由服务端算好下发，页面不自己维护角色映射。
@@ -41,11 +38,10 @@ function greeting(): string {
 
 export async function loader({ request }: { request: Request }) {
   const user = requireUserOrRedirect(request);
-  const data = dashboardData(user);
+  const data = dashboardOverview(user);
   return {
     ...data,
     scopeLabel: dashboardScopeLabel(user),
-    board: dashboardBoard(user, data),
     greeting: greeting(),
   };
 }
@@ -108,16 +104,7 @@ export default function DashboardRoute(): React.ReactElement {
   const revalidator = useRevalidator();
   const busy = revalidator.state !== "idle";
   const { board } = data;
-  // `dashboardData().tasks` 是 `unknown[]`（它就是 API 载荷，不在这里收紧形状），
-  // 页面只读其中几个字段，这里就地声明一次视图形状给 Listy 用
-  const tasks = data.tasks as unknown as Array<{
-    id: string;
-    title: string;
-    status: TaskStatus;
-    progress: number;
-    orgName: string | null;
-    ownerName: string | null;
-  }>;
+  const tasks = data.tasks;
 
   return (
     <Space orientation="vertical" size="large" className="page-stack">
@@ -263,7 +250,7 @@ export default function DashboardRoute(): React.ReactElement {
             title={
               <Space size={6}>
                 <span>最近任务</span>
-                <Tag variant="filled">{tasks.length}</Tag>
+                <Tag variant="filled">{data.stats.tasks}</Tag>
               </Space>
             }
             extra={<Link to="/tasks">查看全部</Link>}

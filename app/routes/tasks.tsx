@@ -1,5 +1,5 @@
 import type React from "react";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useActionData, useLoaderData, useNavigation, useRevalidator, useSubmit } from "react-router";
 import {
   Alert,
@@ -56,11 +56,13 @@ import { PageHeader } from "../components/page-header";
 import { dataTable } from "../components/table-layout";
 import { actionableOrderNodes } from "../lib/order-tracking/store.server";
 import { actionableSampleNodes } from "../lib/sample-tracking/store.server";
-import { WecomImportDrawer } from "../components/wecom-import-drawer";
-import { OrderImportDrawer } from "../components/order-import-drawer";
+const WecomImportDrawer = lazy(async () => ({ default: (await import("../components/wecom-import-drawer")).WecomImportDrawer }));
+const OrderImportDrawer = lazy(async () => ({ default: (await import("../components/order-import-drawer")).OrderImportDrawer }));
 import { OrderNodeInbox } from "../components/order-node-inbox";
 import { SampleNodeInbox } from "../components/sample-node-inbox";
-import { OrderTrackingImportDrawer } from "../components/order-tracking-import-drawer";
+const OrderTrackingImportDrawer = lazy(async () => ({
+  default: (await import("../components/order-tracking-import-drawer")).OrderTrackingImportDrawer,
+}));
 import { TaskDimensionManager, PersonalTaskControls } from "../components/task-dimensions";
 import {
   buildDimensionBoard,
@@ -314,30 +316,48 @@ export async function loader({ request }: { request: Request }) {
     }
   }
   const checklist = url.searchParams.get("view") === "checklist";
-  const page = visiblePage(database, user, filters, paging, sort) as Paged<TaskRow>;
+  const stats = taskStats(database, user, filters, today);
+  const page = checklist
+    ? { rows: [] as TaskRow[], page: 1, size: paging.size, total: stats.total, sort }
+    : (visiblePage(database, user, filters, paging, sort, stats.total) as Paged<TaskRow>);
   /**
    * 维度看板不翻页：在**同一套筛选条件**下取全量，再按个人维度分卡片。
    * 维度筛选器只决定显示哪一格，分组仍按全部维度算——一个任务可以同时属于多个维度。
    */
-  const boardTasks = checklist ? visibleAll(database, user, { ...filters, dimension: "all" }, sort) : [];
+  const dimensions = listTaskDimensions(user);
+  const boardTasks = checklist ? visibleAll(database, user, filters, sort) : [];
   const personal = personalTaskStates(user, [
     ...new Set([...page.rows.map((task) => task.id), ...boardTasks.map((task) => task.id), ...(selected ? [selected.id] : [])]),
   ]);
+  const groups = checklist
+    ? buildDimensionBoard(user, boardTasks as TaskRow[], personal, filters.dimension ?? "all", today, dimensions)
+    : [];
+  const board = groups.map(({ id, name, ruleKey, tasks }) => {
+    const requested = Number(url.searchParams.get(`show-${id}`));
+    const limit = Number.isSafeInteger(requested) && requested > 30 ? requested : 30;
+    return { id, name, ruleKey, total: tasks.length, tasks: tasks.slice(0, limit) };
+  });
+  if (checklist) {
+    const shown = new Set(board.flatMap((group) => group.tasks.map((task) => task.id)));
+    for (const id of Object.keys(personal)) {
+      if (!shown.has(id) && selected?.id !== id) delete personal[id];
+    }
+  }
   return {
     user: user as Me,
     canManage,
     tasks: page,
-    dimensions: listTaskDimensions(user),
+    dimensions,
     orderRules: listOrderRules(user),
     /** 跟单节点待办：与 /orders 共用 order_nodes，完成即同步汇总进度 */
     orderNodes: actionableOrderNodes(user),
     sampleNodes: actionableSampleNodes(user),
-    board: checklist ? buildDimensionBoard(user, boardTasks as TaskRow[], personal, filters.dimension ?? "all", today) : [],
+    board,
     personal,
     dimension: filters.dimension ?? "all",
     hideHandled: filters.hideHandled ?? false,
     checklist,
-    stats: taskStats(database, user, filters, today),
+    stats,
     range,
     from,
     to,
@@ -471,8 +491,6 @@ export default function TasksRoute(): React.ReactElement {
   const today = data.today;
 
   const keyword = list.get("q");
-  const [draftKeyword, setDraftKeyword] = useState(keyword);
-  useEffect(() => setDraftKeyword(keyword), [keyword]);
 
   // 搜索、筛选、排序、分页都在服务端：这里只渲染 loader 给的那一页，**不再在浏览器里过滤或排序**
   const rows = data.tasks.rows;
@@ -982,9 +1000,9 @@ export default function TasksRoute(): React.ReactElement {
                 allowClear
                 placeholder="搜索任务或负责人"
                 style={{ width: 240 }}
-                value={draftKeyword}
+                key={keyword}
+                defaultValue={keyword}
                 loading={busy}
-                onChange={(event) => setDraftKeyword(event.target.value)}
                 onSearch={(value) => list.patch({ q: value.trim() })}
               />
               <Select
@@ -1226,7 +1244,7 @@ export default function TasksRoute(): React.ReactElement {
                       <span className="task-board-dimension" style={tone ?? {}}>
                         {group.name}
                       </span>
-                      <span className="task-board-count">{group.tasks.length}</span>
+                      <span className="task-board-count">{group.total}</span>
                     </div>
                     <div className="task-board-body">
                       {orderGroups.length || manualTasks.length ? (
@@ -1243,6 +1261,16 @@ export default function TasksRoute(): React.ReactElement {
                             </div>
                           ))}
                           {manualTasks.map((task) => renderBoardTask(task))}
+                          {group.total > group.tasks.length ? (
+                            <Button
+                              type="link"
+                              size="small"
+                              disabled={busy}
+                              onClick={() => list.patch({ [`show-${group.id}`]: String(group.tasks.length + 30) })}
+                            >
+                              加载更多（剩余 {group.total - group.tasks.length}）
+                            </Button>
+                          ) : null}
                         </>
                       ) : (
                         <div className="task-board-empty">
@@ -1528,37 +1556,45 @@ export default function TasksRoute(): React.ReactElement {
         目标组织默认跟随页面上的组织筛选器（D-28 的接缝）；负责人候选与「新建任务」共用同一份 loader 名单；
         导入成功后关抽屉 + 提示 + revalidate，新任务当场出现在下面的列表里。
       */}
-      <WecomImportDrawer
-        open={importOpen}
-        role={me.role}
-        selfId={me.id}
-        members={data.members}
-        organizations={isAdmin ? activeOrganizations.map((org) => ({ id: org.id, name: org.name })) : []}
-        defaultOrgId={isAdmin ? data.org || activeOrganizations.at(0)?.id || "" : ""}
-        onClose={() => setImportOpen(false)}
-        onImported={(created, skipped) => {
-          setImportOpen(false);
-          void message.success(`已从企微导入 ${created} 条任务${skipped ? `，跳过 ${skipped} 条疑似重复` : ""}`);
-          void revalidator.revalidate();
-        }}
-      />
+      <Suspense fallback={<span role="status">正在加载导入工具…</span>}>
+        {importOpen && (
+          <WecomImportDrawer
+            open={importOpen}
+            role={me.role}
+            selfId={me.id}
+            members={data.members}
+            organizations={isAdmin ? activeOrganizations.map((org) => ({ id: org.id, name: org.name })) : []}
+            defaultOrgId={isAdmin ? data.org || activeOrganizations.at(0)?.id || "" : ""}
+            onClose={() => setImportOpen(false)}
+            onImported={(created, skipped) => {
+              setImportOpen(false);
+              void message.success(`已从企微导入 ${created} 条任务${skipped ? `，跳过 ${skipped} 条疑似重复` : ""}`);
+              void revalidator.revalidate();
+            }}
+          />
+        )}
 
-      <OrderImportDrawer
-        open={orderImportOpen}
-        onClose={() => setOrderImportOpen(false)}
-        isAdmin={isAdmin}
-        organizations={isAdmin ? activeOrganizations.map((org) => ({ id: org.id, name: org.name })) : []}
-        rules={data.orderRules}
-        onImported={() => void revalidator.revalidate()}
-      />
+        {orderImportOpen && (
+          <OrderImportDrawer
+            open={orderImportOpen}
+            onClose={() => setOrderImportOpen(false)}
+            isAdmin={isAdmin}
+            organizations={isAdmin ? activeOrganizations.map((org) => ({ id: org.id, name: org.name })) : []}
+            rules={data.orderRules}
+            onImported={() => void revalidator.revalidate()}
+          />
+        )}
 
-      <OrderTrackingImportDrawer
-        open={orderTrackingOpen}
-        onClose={() => setOrderTrackingOpen(false)}
-        isAdmin={isAdmin}
-        organizations={isAdmin ? activeOrganizations.map((org) => ({ id: org.id, name: org.name })) : []}
-        onImported={() => void revalidator.revalidate()}
-      />
+        {orderTrackingOpen && (
+          <OrderTrackingImportDrawer
+            open={orderTrackingOpen}
+            onClose={() => setOrderTrackingOpen(false)}
+            isAdmin={isAdmin}
+            organizations={isAdmin ? activeOrganizations.map((org) => ({ id: org.id, name: org.name })) : []}
+            onImported={() => void revalidator.revalidate()}
+          />
+        )}
+      </Suspense>
     </Flex>
   );
 }

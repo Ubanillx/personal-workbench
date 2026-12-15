@@ -1,19 +1,21 @@
 import type React from "react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useActionData, useLoaderData, useNavigation, useRevalidator, useSubmit } from "react-router";
 import { Alert, Button, Flex, Tabs, type TabsProps } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
 import type { WebDavBrowseListing } from "../../shared/types/domain";
 import { useCrudFeedback, useListParams } from "../components/crud-hooks";
 import { PageHeader } from "../components/page-header";
-import { AccountsTab } from "../components/settings/accounts-tab";
+const AccountsTab = lazy(async () => ({ default: (await import("../components/settings/accounts-tab")).AccountsTab }));
 import { canOpenSettingsTab, DEFAULT_SETTINGS_TAB, FILTER_ALL, isSettingsTab, type SettingsTabKey } from "../components/settings/constants";
-import { OrderCollaborationTab } from "../components/settings/order-collaboration-tab";
-import { OrderRemindersTab } from "../components/settings/order-reminders-tab";
+const OrderCollaborationTab = lazy(async () => ({
+  default: (await import("../components/settings/order-collaboration-tab")).OrderCollaborationTab,
+}));
+const OrderRemindersTab = lazy(async () => ({ default: (await import("../components/settings/order-reminders-tab")).OrderRemindersTab }));
 import { OrgMembersTab } from "../components/settings/org-members-tab";
-import { OrgOverviewTab } from "../components/settings/org-overview-tab";
+const OrgOverviewTab = lazy(async () => ({ default: (await import("../components/settings/org-overview-tab")).OrgOverviewTab }));
 import type { MemberRow } from "../components/settings/types";
-import { WebDavTab } from "../components/settings/webdav-tab";
+const WebDavTab = lazy(async () => ({ default: (await import("../components/settings/webdav-tab")).WebDavTab }));
 import { readPayload } from "../lib/form.server";
 import {
   ACCOUNT_SORTABLE,
@@ -129,24 +131,30 @@ export async function loader({ request }: { request: Request }) {
   // 账号总览（仅 admin）：`?scope=` 决定看全部 / 仅未加入 / 某个组织
   const scope = url.searchParams.get("scope") ?? FILTER_ALL;
 
-  const members = current
-    ? membersPage(current.id, filters, paging, sortOf(url.searchParams, sortableKeys(MEMBER_SORTABLE), DEFAULT_MEMBER_SORT))
-    : emptyPage<MemberRow>(paging, DEFAULT_MEMBER_SORT);
-  const orgRows = organizationsPage(
-    user,
-    { status: url.searchParams.get("status") ?? undefined },
-    paging,
-    sortOf(url.searchParams, sortableKeys(ORG_SORTABLE), DEFAULT_ORG_SORT),
-  );
-  const accounts = isAdmin
-    ? accountsPage({ ...filters, scope }, paging, sortOf(url.searchParams, sortableKeys(ACCOUNT_SORTABLE), DEFAULT_ACCOUNT_SORT))
-    : emptyPage<MemberRow>(paging, DEFAULT_ACCOUNT_SORT);
+  const members =
+    current && tab === "members"
+      ? membersPage(current.id, filters, paging, sortOf(url.searchParams, sortableKeys(MEMBER_SORTABLE), DEFAULT_MEMBER_SORT))
+      : emptyPage<MemberRow>(paging, DEFAULT_MEMBER_SORT);
+  const orgRows =
+    tab === "orgs"
+      ? organizationsPage(
+          user,
+          { status: url.searchParams.get("status") ?? undefined },
+          paging,
+          sortOf(url.searchParams, sortableKeys(ORG_SORTABLE), DEFAULT_ORG_SORT),
+        )
+      : emptyPage<ReturnType<typeof organizationsPage>["rows"][number]>(paging, DEFAULT_ORG_SORT);
+  const accounts =
+    isAdmin && tab === "accounts"
+      ? accountsPage({ ...filters, scope }, paging, sortOf(url.searchParams, sortableKeys(ACCOUNT_SORTABLE), DEFAULT_ACCOUNT_SORT))
+      : emptyPage<MemberRow>(paging, DEFAULT_ACCOUNT_SORT);
   // 分页后不能再去数数组长度：两个计数由服务端算
-  const counts = isAdmin ? accountCounts() : { total: 0, unassigned: 0 };
+  const counts = isAdmin && tab === "accounts" ? accountCounts() : { total: 0, unassigned: 0 };
 
-  const requests = current ? listJoinRequests(user, { orgId: current.id }) : [];
+  const pending = current && tab === "members" ? listJoinRequests(user, { orgId: current.id, status: "pending" }) : [];
+  const history = current && tab === "members" ? listJoinRequests(user, { orgId: current.id, history: true }) : [];
   // 「添加成员」的候选：无组织、启用中、且不是管理员（管理员不隶属组织）
-  const candidates = current && current.status === "active" ? (listMemberCandidates(current.id) as unknown as MemberRow[]) : [];
+  const candidates = tab === "members" && current?.status === "active" ? (listMemberCandidates(current.id) as unknown as MemberRow[]) : [];
 
   return {
     me: { id: user.id, name: user.name, username: user.username, role: user.role, orgId: user.orgId },
@@ -157,25 +165,25 @@ export async function loader({ request }: { request: Request }) {
     current,
     members: members as unknown as Paged<MemberRow>,
     candidates,
-    pending: requests.filter((item) => item.status === "pending"),
-    history: requests.filter((item) => item.status !== "pending").slice(0, 20),
+    pending,
+    history,
     accounts: accounts as unknown as Paged<MemberRow>,
     scope,
     accountTotal: counts.total,
     unassignedCount: counts.unassigned,
     // WebDAV 连接配置是**按账号**的，管理员与组织管理者各自维护自己那份
-    webdav: webDavSettingsView(user.id),
+    webdav: tab === "webdav" ? webDavSettingsView(user.id) : null,
     // 「周报上传」的作用域是**当前组织**（D-53）：组织管理者配本组织，管理员可换组织；
     // 没有可管理的组织（组织列表为空 / 本组织已解散）时给未配置视图
-    reportUpload: current ? reportUploadSettingsView(current) : UNCONFIGURED_REPORT_UPLOAD_VIEW,
+    reportUpload: tab === "webdav" && current ? reportUploadSettingsView(current) : UNCONFIGURED_REPORT_UPLOAD_VIEW,
     // 管理员在「周报上传」卡里切换组织用；组织管理者固定为本组织，所以候选为空
     reportOrgOptions: isAdmin
       ? organizations.filter((org) => org.status === "active").map((org) => ({ value: org.id, label: org.name }))
       : [],
     // 跟单协作全局开关（只渲染在 admin 专属 Tab；对管理者不可见）
-    orderCollaboration: orderCollaborationSettingsView(),
+    orderCollaboration: tab === "collaboration" ? orderCollaborationSettingsView() : null,
     // 跟单提醒策略按组织配置：组织管理者只看本组织，管理员随「当前组织」切换
-    reminderPolicies: current ? reminderPolicyRows(current.id) : [],
+    reminderPolicies: tab === "reminders" && current ? reminderPolicyRows(current.id) : [],
     reminderOrgOptions: isAdmin
       ? organizations.filter((org) => org.status === "active").map((org) => ({ value: org.id, label: org.name }))
       : [],
@@ -395,7 +403,7 @@ export default function SettingsRoute(): React.ReactElement {
     {
       key: "webdav",
       label: "WebDAV",
-      children: (
+      children: data.webdav && (
         <WebDavTab
           settings={data.webdav}
           reportUpload={data.reportUpload}
@@ -463,7 +471,7 @@ export default function SettingsRoute(): React.ReactElement {
       {
         key: "collaboration",
         label: "跟单协作",
-        children: <OrderCollaborationTab settings={data.orderCollaboration} post={post} busy={busy} />,
+        children: data.orderCollaboration && <OrderCollaborationTab settings={data.orderCollaboration} post={post} busy={busy} />,
       },
     );
   }
@@ -484,7 +492,9 @@ export default function SettingsRoute(): React.ReactElement {
 
       {error ? <Alert type="error" showIcon title={error} /> : null}
 
-      <Tabs activeKey={data.tab} onChange={(key) => patchParams({ tab: key })} items={items} />
+      <Suspense fallback={<span role="status">正在加载设置…</span>}>
+        <Tabs destroyOnHidden activeKey={data.tab} onChange={(key) => patchParams({ tab: key })} items={items} />
+      </Suspense>
     </Flex>
   );
 }

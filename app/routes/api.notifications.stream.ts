@@ -14,6 +14,7 @@ import { notifyOverdueTasks } from "../lib/tasks.server";
 const HEARTBEAT_MS = 25_000;
 /** 逾期扫描间隔：常驻连接顺带承担扫描，不再只在页面刷新时才触发 */
 const OVERDUE_SCAN_MS = 60_000;
+let lastScan = -Infinity;
 
 /**
  * GET /api/notifications/stream —— 本人通知的实时推送（Server-Sent Events）。
@@ -84,12 +85,15 @@ export async function loader({ request }: { request: Request }): Promise<Respons
       }, HEARTBEAT_MS);
       scanner = setInterval(() => {
         try {
-          notifyOverdueTasks(db());
-          scanOrderReminderPushes(db());
           const current = requireAuth(request, appConfig().sessionCookieName);
           if (!current.ok) {
             finish();
             return;
+          }
+          if (performance.now() - lastScan >= OVERDUE_SCAN_MS - 1000) {
+            notifyOverdueTasks(db());
+            scanOrderReminderPushes(db());
+            lastScan = performance.now();
           }
           send("resync", {});
         } catch {

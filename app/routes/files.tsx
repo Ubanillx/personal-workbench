@@ -1,5 +1,5 @@
 import type React from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useActionData, useLoaderData, useNavigation, useRevalidator, useSubmit } from "react-router";
 import {
   Alert,
@@ -134,14 +134,22 @@ export async function loader({ request }: { request: Request }) {
 
   const status = webDavStatus(user.id);
   const remotePaths = files.rows.filter((file) => isWebDavPath(file.filePath)).map((file) => toRemotePath(file.filePath));
-  const probe =
-    status.enabled && remotePaths.length
-      ? await remoteStatuses(user.id, remotePaths)
-      : { reachable: true, message: null, statuses: new Map<string, WebDavFileStatus>() };
   const remote: Record<string, WebDavFileStatus | null> = {};
   for (const file of files.rows) {
-    if (isWebDavPath(file.filePath)) remote[file.id] = probe.statuses.get(toRemotePath(file.filePath)) ?? null;
+    if (isWebDavPath(file.filePath)) remote[file.id] = null;
   }
+  const probe =
+    status.enabled && remotePaths.length
+      ? remoteStatuses(user.id, remotePaths)
+          .then((result) => {
+            const checked = { ...remote };
+            for (const file of files.rows) {
+              if (isWebDavPath(file.filePath)) checked[file.id] = result.statuses.get(toRemotePath(file.filePath)) ?? null;
+            }
+            return { reachable: result.reachable, message: result.message, remote: checked };
+          })
+          .catch(() => ({ reachable: false, message: "远端检查失败，请稍后刷新", remote }))
+      : null;
 
   return {
     files,
@@ -155,8 +163,7 @@ export async function loader({ request }: { request: Request }) {
       root: status.root,
       url: status.url,
       probeLimit: status.probeLimit,
-      reachable: probe.reachable,
-      message: probe.message,
+      probe,
       remote,
     },
   };
@@ -224,7 +231,25 @@ export async function action({ request }: { request: Request }): Promise<ActionR
 }
 
 export default function FilesRoute(): React.ReactElement {
-  const data = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  const probe = loaded.webdav.probe;
+  const [checked, setChecked] = useState<{ probe: typeof probe; value: NonNullable<Awaited<typeof probe>> } | null>(null);
+  useEffect(() => {
+    let active = true;
+    void probe?.then(
+      (value) => {
+        if (active) setChecked({ probe, value });
+      },
+      () => {
+        if (active) setChecked({ probe, value: { reachable: false, message: "检查超时，请刷新重试", remote: loaded.webdav.remote } });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [probe, loaded.webdav.remote]);
+  const result = checked?.probe === probe ? checked?.value : null;
+  const data = { ...loaded, webdav: { ...loaded.webdav, reachable: true, message: null, ...result } };
   const actionData = useActionData<typeof action>();
   const navigation = useNavigation();
   const revalidator = useRevalidator();
@@ -260,8 +285,6 @@ export default function FilesRoute(): React.ReactElement {
   const category = list.get("category");
   const visibility = list.get("visibility");
   const orgFilter = list.get("org");
-  const [draftSearch, setDraftSearch] = useState(search);
-  useEffect(() => setDraftSearch(search), [search]);
   // 搜索 / 分类 / 可见范围都在服务端过滤；这里只渲染 loader 给的那一页
   const rows = data.files.rows;
   const paging = useServerTable<FileRow>(data.files);
@@ -319,7 +342,7 @@ export default function FilesRoute(): React.ReactElement {
    * 本机路径的索引没有下载入口（服务端读不到本机磁盘）。
    */
   const download = (file: FileRow): void => {
-    window.location.href = `/api/files/${file.id}/download`;
+    window.location.assign(`/api/files/${file.id}/download`);
   };
 
   const remove = (file: FileRow): void =>
@@ -502,7 +525,7 @@ export default function FilesRoute(): React.ReactElement {
   ];
 
   // 表格排版方案（自动省略 + 定宽排版）：勾选列只在「有任意一条可删除」时出现
-  const table = useMemo(() => dataTable<FileRow>({ columns, selectable: canDeleteAny }), [columns, canDeleteAny]);
+  const table = dataTable<FileRow>({ columns, selectable: canDeleteAny });
 
   return (
     <Flex vertical gap="large" className="page-stack">
@@ -538,6 +561,11 @@ export default function FilesRoute(): React.ReactElement {
 
       {error ? <Alert type="error" showIcon title={error} /> : null}
 
+      {probe && !result ? (
+        <Typography.Text type="secondary" role="status">
+          正在检查远端文件状态…
+        </Typography.Text>
+      ) : null}
       {data.webdav.enabled && !data.webdav.reachable ? (
         <Alert type="warning" showIcon title="WebDAV 暂时不可达，远端文件状态未检查" description={data.webdav.message ?? undefined} />
       ) : null}
@@ -555,9 +583,9 @@ export default function FilesRoute(): React.ReactElement {
               allowClear
               placeholder="搜索文件名称或路径"
               style={{ width: 280 }}
-              value={draftSearch}
+              key={search}
+              defaultValue={search}
               loading={busy}
-              onChange={(event) => setDraftSearch(event.target.value)}
               onSearch={(value) => list.patch({ search: value.trim() })}
             />
             <Select

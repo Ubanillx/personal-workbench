@@ -190,11 +190,13 @@ export default function NotesRoute(): React.ReactElement {
   const keyword = list.get("q");
   const pin = list.get("pin", "all");
   const orgFilter = list.get("org");
-  const [draftKeyword, setDraftKeyword] = useState(keyword);
-  useEffect(() => setDraftKeyword(keyword), [keyword]);
 
   // 关键词 / 灵感等级在服务端过滤；「重点优先，其次最近更新」的次序也由服务端的默认排序负责
-  const rows = data.items.rows;
+  const pending = navigation.json;
+  const rows =
+    pending && typeof pending === "object" && "intent" in pending && pending.intent === "pin"
+      ? data.items.rows.map((row) => (row.id === pending.id ? { ...row, isPinned: Boolean(pending.isPinned) } : row))
+      : data.items.rows;
   const paging = useServerTable<NoteRow>(data.items);
   /**
    * 勾选只作用于**当前这一页**（见 /tasks 的同名处理）：列表参数一变就清空，
@@ -345,9 +347,9 @@ export default function NotesRoute(): React.ReactElement {
               allowClear
               placeholder="搜索记录内容"
               style={{ width: 260 }}
-              value={draftKeyword}
+              key={keyword}
+              defaultValue={keyword}
               loading={busy}
-              onChange={(event) => setDraftKeyword(event.target.value)}
               onSearch={(value) => list.patch({ q: value.trim() })}
             />
             <Segmented

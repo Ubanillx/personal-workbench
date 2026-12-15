@@ -280,3 +280,7 @@ P2 起 `sessionUser` 用成员表覆盖当前组织与角色（`POST /api/sessio
 - `webdav_settings.password` 是**例外**：WebDAV 走 Basic 认证需要原文，因此明文存储；它只进 `Authorization` 头，页面与 API 响应只读 `hasPassword`。
 - `.env` 会被自动加载（`loadDotEnv`），但**进程环境变量优先**；`.env` 已被 gitignore，不要把密钥提交上去。
 - 备份文件、`data/` 目录、上传文件都不应提交到公开仓库（见 `TODO-01` 的 `.gitignore`）。
+
+## 039 列表读取性能
+
+新增 `idx_tasks_active_updated` 和 `idx_notes_owner_updated`，支持按归档状态或笔记归属人筛选后按更新时间读取。仅增加索引，不更改记录、可见范围或已有迁移。
