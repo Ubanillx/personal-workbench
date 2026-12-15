@@ -326,7 +326,7 @@ test("无货号订单可在详情里补关联未关联样品，并回填货号",
   assert.equal(linkCount.n, 2, "同一张样品可以继续关联其他无货号订单");
 });
 
-test("手动新建样品生成 9 个节点，并按货号关联已有订单", () => {
+test("手动新建样品生成 11 个节点，并按货号关联已有订单", () => {
   const productOrg = seedOrg("新建样品产品部");
   const salesOrg = seedOrg("新建样品销售部");
   const productUser = seedUser("新建样品产品", "member", productOrg);
@@ -348,11 +348,25 @@ test("手动新建样品生成 9 个节点，并按货号关联已有订单", ()
   if (!duplicate.ok) assert.equal(duplicate.code, "ITEM_EXISTS");
 
   const todo = actionableSampleNodes(productUser);
-  assert.equal(todo.length, SAMPLE_NODE_CATALOG.length - 1, "线验是自动派生节点，不进样品待办");
-  assert.ok(!todo.some((node) => node.nodeCode === "line_inspection"));
+  assert.equal(todo.length, SAMPLE_NODE_CATALOG.length - 2, "线验与高清图不进样品待办");
+  assert.ok(!todo.some((node) => node.nodeCode === "line_inspection" || node.nodeCode === "hd_photos"));
   assert.equal(actionableSampleNodes(tracker).length, 0, "销售/跟单没有样品维护权，不应看到样品待办");
   assert.equal(updateSampleNode(productUser, created.data.id, "unpack", { action: "complete" }).ok, true);
-  assert.equal(actionableSampleNodes(productUser).length, SAMPLE_NODE_CATALOG.length - 2);
+  assert.equal(actionableSampleNodes(productUser).length, SAMPLE_NODE_CATALOG.length - 3);
+  assert.equal(
+    updateSampleNode(productUser, created.data.id, "hd_photos", {
+      action: "complete",
+      remark: "https://nas.example/hd/a.jpg",
+    }).ok,
+    true,
+  );
+  const hdNode = listSamples(productUser, { sampleId: created.data.id })[0]?.nodes.find((node) => node.code === "hd_photos");
+  assert.equal(hdNode?.status, "done");
+  assert.equal(hdNode?.remark, "https://nas.example/hd/a.jpg");
+  assert.equal(updateSampleNode(productUser, created.data.id, "hd_photos", { action: "reopen" }).ok, true);
+  const cleared = listSamples(productUser, { sampleId: created.data.id })[0]?.nodes.find((node) => node.code === "hd_photos");
+  assert.equal(cleared?.status, "pending");
+  assert.equal(cleared?.remark, "");
 
   assert.equal(deleteSample(tracker, created.data.id).ok, false, "非产品部账号不能删除样品");
   assert.equal(deleteSample(productUser, created.data.id).ok, true, "样品创建人可以删除");
