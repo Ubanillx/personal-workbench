@@ -41,6 +41,7 @@ import { dataTable } from "../components/table-layout";
 import { useServerTable } from "../components/crud-hooks";
 import { PageHeader } from "../components/page-header";
 import { FormDrawer } from "../components/crud-drawer";
+import { OrderSamplesCard } from "../components/order-samples-card";
 const OrderTrackingImportDrawer = lazy(async () => ({
   default: (await import("../components/order-tracking-import-drawer")).OrderTrackingImportDrawer,
 }));
@@ -72,7 +73,7 @@ import {
 import type { Paged } from "../lib/paging";
 import { pagingOf } from "../lib/paging";
 import {
-  linkSampleToOrder,
+  linkSamplesToOrder,
   orderSampleProgress,
   sampleLinkCandidates,
   type OrderSampleProgress,
@@ -160,7 +161,7 @@ export async function loader({ request }: { request: Request }) {
   const detailId = url.searchParams.get("order");
   // 详情只查这一单；摘要列表只查当前页（默认 20 条），看板/卡点才需要全量
   const detail = detailId ? getOrder(user, detailId) : null;
-  const sampleProgress = detail && detail.order.itemNo ? orderSampleProgress({ id: detail.order.id }) : [];
+  const sampleProgress = detail ? orderSampleProgress({ id: detail.order.id }) : [];
   const organizations = user.role === "admin" ? listOrganizations(user).filter((item) => item.status === "active") : [];
   const summary = view === "summary";
   const summaryPage = summary ? ordersPage(user, filters, pagingOf(url.searchParams, 20)) : null;
@@ -182,7 +183,6 @@ export async function loader({ request }: { request: Request }) {
         }))
       : [];
   const leadership = isLeadershipUser(user);
-  const linkableSamples = detail && !detail.order.itemNo ? sampleLinkCandidates(200) : [];
   const canLinkSample = detail
     ? !leadership &&
       (user.role === "admin" ||
@@ -190,6 +190,7 @@ export async function loader({ request }: { request: Request }) {
         (user.role === "manager" && Boolean(user.orgId) && user.orgId === detail.order.orgId))
     : false;
   const canDeleteOrder = canLinkSample;
+  const linkableSamples = canLinkSample ? sampleLinkCandidates() : [];
   const collaboration = orderCollaborationSettingsView();
   const canManageReceivers =
     collaboration.receiverMode && user.role === "manager" && Boolean(user.orgId) && organizationKind(user.orgId) === "department";
@@ -249,9 +250,9 @@ export async function action({ request }: { request: Request }): Promise<Respons
   }
   if (intent === "sample-link") {
     const orderId = String(payload.orderId ?? "");
-    const sampleId = String(payload.sampleId ?? "");
-    if (!orderId || !sampleId) return fail("VALIDATION_ERROR", "参数不完整", 400);
-    const result = linkSampleToOrder(user, orderId, sampleId);
+    const sampleIds = Array.isArray(payload.sampleIds) ? payload.sampleIds.map(String) : [String(payload.sampleId ?? "")];
+    if (!orderId) return fail("VALIDATION_ERROR", "参数不完整", 400);
+    const result = linkSamplesToOrder(user, orderId, sampleIds);
     return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
   }
   if (intent !== "node") return fail("VALIDATION_ERROR", "未知操作", 400);
@@ -395,8 +396,8 @@ export default function OrdersPage(): React.ReactElement {
     );
   };
 
-  const submitSampleLink = (order: OrderRow, sampleId: string): void => {
-    fetcher.submit({ intent: "sample-link", orderId: order.id, sampleId }, { method: "post", encType: "application/json" });
+  const submitSampleLink = (order: OrderRow, sampleIds: string[]): void => {
+    fetcher.submit({ intent: "sample-link", orderId: order.id, sampleIds }, { method: "post", encType: "application/json" });
   };
 
   const submitDeleteOrder = (order: OrderRow): void => {
@@ -610,7 +611,7 @@ export default function OrdersPage(): React.ReactElement {
           <Input placeholder="选填；填写后自动关联产品部同货号样品" />
         </Form.Item>
         <Typography.Text type="secondary">
-          创建后会生成 27 个待办节点和产品部挂载位，节点责任人默认是当前账号；客户合同号 + 工厂不可重复。
+          创建后会生成 27 个待办节点，节点责任人默认是当前账号；客户合同号 + 工厂不可重复。
         </Typography.Text>
       </FormDrawer>
     </Flex>
@@ -1205,17 +1206,15 @@ function OrderDetail({
   linkableSamples: SampleLinkCandidate[];
   canLinkSample: boolean;
   canDeleteOrder: boolean;
-  onSubmitSampleLink: (order: OrderRow, sampleId: string) => void;
+  onSubmitSampleLink: (order: OrderRow, sampleIds: string[]) => void;
   onDeleteOrder: (order: OrderRow) => void;
 }): React.ReactElement {
   const salesNodes = order.nodes.filter((node) => node.department === "sales").toSorted((a, b) => a.seq - b.seq);
-  const productNodes = order.nodes.filter((node) => node.department === "product").toSorted((a, b) => a.seq - b.seq);
   const assignOptions = assignees.map((item) => ({ value: item.id, label: item.label }));
   const sensitive = order.crossOrg ? "仅所属组织可见" : null;
   const { modal } = AntdApp.useApp();
   // 取消二次确认后强制重挂行，让受控的勾选框 / 负责人下拉回退到服务端状态，避免界面先行变化
   const [resetTick, setResetTick] = useState(0);
-  const [linkSampleId, setLinkSampleId] = useState<string | undefined>(undefined);
 
   const confirmNodeAction = (title: string, content: string, run: () => void): void => {
     modal.confirm({
@@ -1391,109 +1390,14 @@ function OrderDetail({
         <Flex vertical>{salesNodes.map(renderNode)}</Flex>
       </Card>
 
-      <Card size="small" title="产品部样品进度（按货号或手动关联，产品部勾选即完成）">
-        {!order.itemNo ? (
-          <Flex vertical gap="small">
-            <Typography.Text type="secondary">
-              本单没有填写货号，可以从产品部样品里选择一张补关联；已关联过的样品仍可继续选择，一个货号可对应多张跟单表。关联后自动回填货号并显示产品进度。
-            </Typography.Text>
-            {canLinkSample ? (
-              linkableSamples.length ? (
-                <Space wrap>
-                  <Select
-                    allowClear
-                    showSearch={{ optionFilterProp: "label" }}
-                    placeholder="选择样品"
-                    style={{ width: 380 }}
-                    value={linkSampleId}
-                    options={linkableSamples.map((item) => ({
-                      value: item.id,
-                      label: `${item.itemNo} · ${item.designer || "未填设计师"} · ${item.factory || "—"} · ${item.orgName}${
-                        item.linkedOrderCount ? ` · 已关联 ${item.linkedOrderCount} 单` : ""
-                      }`,
-                    }))}
-                    onChange={(value) => setLinkSampleId(value as string | undefined)}
-                  />
-                  <Button
-                    type="primary"
-                    loading={busy}
-                    disabled={!linkSampleId}
-                    onClick={() => {
-                      if (!linkSampleId) return;
-                      onSubmitSampleLink(order, linkSampleId);
-                      setLinkSampleId(undefined);
-                    }}
-                  >
-                    关联样品
-                  </Button>
-                </Space>
-              ) : (
-                <Typography.Text type="secondary">暂无可关联样品。</Typography.Text>
-              )
-            ) : (
-              <Typography.Text type="secondary">当前账号没有关联样品的权限（仅订单导入人或管理者可操作）。</Typography.Text>
-            )}
-          </Flex>
-        ) : !sampleProgress.length ? (
-          <Typography.Text type="secondary">
-            货号 {order.itemNo} 还没有对应的样品记录；产品部导入《样品跟进流程》后会自动关联。
-          </Typography.Text>
-        ) : (
-          <Flex vertical gap="middle">
-            {sampleProgress.map((sample) => (
-              <Flex key={sample.sampleId} vertical gap={4}>
-                <Space size="small" wrap>
-                  <Typography.Text strong>货号 {sample.itemNo}</Typography.Text>
-                  <Tag>{sample.sampleOrgName}</Tag>
-                  <Tag color="green">
-                    已完成 {sample.doneCount}/{sample.nodes.filter((node) => node.status !== "skipped").length}
-                  </Tag>
-                  <a href={`/samples?sample=${sample.sampleId}`}>查看样品</a>
-                </Space>
-                {sample.nodes.map((node) => {
-                  const isLine = node.code === "line_inspection";
-                  const lineNeeded = isLine && node.remark.startsWith("需要");
-                  const lineWaived = isLine && node.remark.startsWith("不需要");
-                  return (
-                    <Flex key={node.code} align="center" justify="space-between" gap="small" wrap>
-                      <Checkbox checked={node.status === "done"} disabled>
-                        <Typography.Text>{node.name}</Typography.Text>
-                      </Checkbox>
-                      <Space size="small" wrap>
-                        <Typography.Text type="secondary">
-                          {lineNeeded || lineWaived
-                            ? node.remark
-                            : node.status === "done"
-                              ? `${node.completedByName || "产品部"} · ${node.completedAt ? dayjs(node.completedAt).format("YYYY-MM-DD HH:mm") : ""}`
-                              : node.status === "skipped"
-                                ? "不适用"
-                                : "待产品部完成"}
-                        </Typography.Text>
-                        {lineNeeded ? (
-                          <Tag color="gold">需要线验</Tag>
-                        ) : lineWaived ? (
-                          <Tag color="green">不需要线验</Tag>
-                        ) : node.status === "done" ? (
-                          <Tag color="green">已完成</Tag>
-                        ) : node.status === "skipped" ? (
-                          <Tag>不适用</Tag>
-                        ) : (
-                          <Tag>待跟进</Tag>
-                        )}
-                      </Space>
-                    </Flex>
-                  );
-                })}
-              </Flex>
-            ))}
-            <Typography.Text type="secondary">产品部勾选完成即同步到这里，不需要销售额外确认。</Typography.Text>
-          </Flex>
-        )}
-      </Card>
-
-      <Card size="small" title="产品部挂载位（不计入销售完成率）">
-        <Flex vertical>{productNodes.map(renderNode)}</Flex>
-      </Card>
+      <OrderSamplesCard
+        key={order.id}
+        samples={sampleProgress}
+        candidates={linkableSamples}
+        canLink={canLinkSample}
+        busy={busy}
+        onLink={(ids) => onSubmitSampleLink(order, ids)}
+      />
 
       <Card size="small" title="协作成员">
         {members.length ? (

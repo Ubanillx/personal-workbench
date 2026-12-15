@@ -1,4 +1,5 @@
 import type React from "react";
+import { SampleResourceLink } from "../components/sample-resource-link";
 import { useEffect, useRef, useState } from "react";
 import { useFetcher, useLoaderData, useNavigation, useRevalidator, useSearchParams } from "react-router";
 import {
@@ -313,8 +314,8 @@ export default function SamplesPage(): React.ReactElement {
       <PageHeader
         title="样品跟进"
         eyebrow="SAMPLE TRACKING"
-        description="产品部导入《样品跟进流程》后逐节点推进；按货号关联销售跟单表，产品部勾选完成即同步到跟单推进。"
-        help="一行 = 一个样品（货号）。产品部勾选完成节点后，系统按货号找到所有关联的跟单表并通知导入人，跟单推进里的产品部样品进度会直接显示为完成，不需要销售额外确认。高清图需填写路径或链接，截止日按到样后 5 个工作日；QA 按到样后 10 个工作日估算。"
+        description="产品部导入《样品跟进流程》后逐节点推进；按货号和工厂关联销售跟单表，产品部勾选完成即同步到跟单推进。"
+        help="一行 = 一个样品（货号 + 工厂）。产品部勾选完成节点后，所有关联跟单表会同步进度并通知导入人，无需销售额外确认。一张跟单可关联多个样品。高清图需填写路径或链接，截止日按到样后 5 个工作日；QA 按到样后 10 个工作日估算。"
         extra={
           <>
             <Button icon={<ReloadOutlined />} onClick={() => revalidator.revalidate()} loading={revalidator.state !== "idle"}>
@@ -430,7 +431,7 @@ export default function SamplesPage(): React.ReactElement {
           </Form.Item>
         ) : null}
         <Form.Item name="itemNo" label="货号" rules={[{ required: true, message: "请输入货号" }]}>
-          <Input placeholder="同组织内唯一，例如 TM-S-008" />
+          <Input placeholder="按货号和工厂区分，例如 TM-S-008" />
         </Form.Item>
         <Flex gap="middle">
           <Form.Item name="sampleType" label="样品类型" style={{ flex: 1 }}>
@@ -456,7 +457,9 @@ export default function SamplesPage(): React.ReactElement {
             <DatePicker style={{ width: "100%" }} />
           </Form.Item>
         </Flex>
-        <Typography.Text type="secondary">创建后会生成 11 个待跟进节点，并按货号自动关联已有订单；同货号重复创建会被拒绝。</Typography.Text>
+        <Typography.Text type="secondary">
+          创建后会生成 11 个待跟进节点，并按货号和工厂自动关联已有订单；同组织内相同货号和工厂不可重复。
+        </Typography.Text>
       </FormDrawer>
     </Flex>
   );
@@ -504,6 +507,7 @@ function SampleLinkNodeRow({
           保存
         </Button>
       </Space.Compact>
+      <SampleResourceLink value={node.remark} />
       <Typography.Text type="secondary">
         保存路径/链接后自动标记已完成，清空保存会恢复待跟进；高清图截止日按到样后 5 个工作日估算。
       </Typography.Text>

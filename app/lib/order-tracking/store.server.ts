@@ -370,6 +370,35 @@ export function ordersPage(user: User, filters: OrderFilters, paging: Paging): P
   };
 }
 
+export function orderProgressPage(user: User, filters: OrderFilters, paging: Paging) {
+  const page = ordersPage(user, filters, paging);
+  const summaries = page.rows.map((order) => {
+    const applicable = order.nodes.filter((node) => node.department === "sales" && node.isMounted && node.status !== "skipped");
+    const pending = applicable.filter((node) => node.status !== "done");
+    const next = pending
+      .filter((node) => !node.blocked)
+      .toSorted((left, right) => (left.dueDate ?? "9999-12-31").localeCompare(right.dueDate ?? "9999-12-31") || left.seq - right.seq)[0];
+    return {
+      id: order.id,
+      contract: order.contract,
+      poNo: order.poNo,
+      customerName: order.customerName,
+      factory: order.factory,
+      itemNo: order.itemNo,
+      trackerName: order.trackerName,
+      factoryDue: order.factoryDue,
+      customerEtd: order.customerEtd,
+      progressPercent: order.progressPercent,
+      applicable: applicable.length,
+      done: applicable.length - pending.length,
+      overdue: pending.filter((node) => node.overdueDays > 0).length,
+      blocked: pending.filter((node) => node.blocked).length,
+      next: next ? { name: next.name, assignee: next.assigneeName, dueDate: next.dueDate } : null,
+    };
+  });
+  return { ...page, rows: summaries };
+}
+
 /** 摘要行：去掉详情/看板才需要的节点字段，减少列表 JSON 体积 */
 export function toSummaryRow(order: OrderRow): OrderSummaryRow {
   return {
@@ -540,6 +569,8 @@ export type ActionableOrderNode = {
   dueDate: string | null;
   blocked: boolean;
   overdueDays: number;
+  progressPercent: number;
+  canEdit: boolean;
 };
 
 /**
@@ -568,7 +599,7 @@ export function actionableOrderNodes(user: User, limit = 20): ActionableOrderNod
     `SELECT n.id AS nodeId, n.order_id AS orderId, o.customer_contract_no AS contract, o.factory AS factory,
             o.customer_name AS customerName, n.node_code AS nodeCode, n.node_name AS nodeName,
             n.assignee_id AS assigneeId, n.assignee_name AS assigneeName, n.due_date AS dueDate,
-            m.status AS dependencyStatus
+             m.status AS dependencyStatus, o.progress_percent AS progressPercent
        FROM order_nodes n
        JOIN sales_orders o ON o.id = n.order_id
        LEFT JOIN order_nodes m ON m.order_id = n.order_id AND m.node_code = 'marking_material'
@@ -593,6 +624,8 @@ export function actionableOrderNodes(user: User, limit = 20): ActionableOrderNod
       dueDate,
       blocked,
       overdueDays: !blocked && dueDate && dueDate < today ? dayjs(today).diff(dayjs(dueDate), "day") : 0,
+      progressPercent: Number(row.progressPercent),
+      canEdit: !isLeadershipUser(user),
     };
   });
 }
@@ -743,6 +776,7 @@ export function updateOrderNode(
   const { order } = detail;
   const node = order.nodes.find((item) => item.code === nodeCode);
   if (!node) return orderFail("NOT_FOUND", "未找到该节点", 404);
+  if (node.department === "product") return orderFail("NODE_RETIRED", "产品部挂载位已取消，请通过关联样品查看进度", 400);
 
   const sameOrg = raw.orgId === user.orgId;
   const ownerManager = user.role === "manager" && sameOrg;

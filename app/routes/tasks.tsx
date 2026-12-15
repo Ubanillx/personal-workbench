@@ -1,6 +1,6 @@
 import type React from "react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { useActionData, useLoaderData, useNavigation, useRevalidator, useSubmit } from "react-router";
+import { useActionData, useLoaderData, useNavigation, useRevalidator, useSearchParams, useSubmit } from "react-router";
 import {
   Alert,
   App as AntdApp,
@@ -20,6 +20,7 @@ import {
   Space,
   Switch,
   Table,
+  Tabs,
   Tag,
   Timeline,
   Tooltip,
@@ -54,12 +55,14 @@ import { FormDrawer } from "../components/crud-drawer";
 import { SelectionAlert, TableToolbar } from "../components/crud-toolbar";
 import { PageHeader } from "../components/page-header";
 import { dataTable } from "../components/table-layout";
-import { actionableOrderNodes } from "../lib/order-tracking/store.server";
-import { actionableSampleNodes } from "../lib/sample-tracking/store.server";
+import { actionableOrderNodes, orderProgressPage } from "../lib/order-tracking/store.server";
+import { actionableSampleNodes, samplesPage } from "../lib/sample-tracking/store.server";
 const WecomImportDrawer = lazy(async () => ({ default: (await import("../components/wecom-import-drawer")).WecomImportDrawer }));
 const OrderImportDrawer = lazy(async () => ({ default: (await import("../components/order-import-drawer")).OrderImportDrawer }));
 import { OrderNodeInbox } from "../components/order-node-inbox";
+import { OrderProgressOverview } from "../components/order-progress-overview";
 import { SampleNodeInbox } from "../components/sample-node-inbox";
+import { SampleProgressOverview } from "../components/sample-progress-overview";
 const OrderTrackingImportDrawer = lazy(async () => ({
   default: (await import("../components/order-tracking-import-drawer")).OrderTrackingImportDrawer,
 }));
@@ -343,6 +346,15 @@ export async function loader({ request }: { request: Request }) {
       if (!shown.has(id) && selected?.id !== id) delete personal[id];
     }
   }
+  const source = url.searchParams.get("source");
+  const overviewParams = (prefix: "sampleOverview" | "orderOverview") => {
+    const overviewFilters = { q: url.searchParams.get(`${prefix}Q`)?.trim() || undefined };
+    const params = new URLSearchParams({
+      page: url.searchParams.get(`${prefix}Page`) ?? "1",
+      size: url.searchParams.get(`${prefix}Size`) ?? "20",
+    });
+    return [overviewFilters, pagingOf(params, 20)] as const;
+  };
   return {
     user: user as Me,
     canManage,
@@ -352,6 +364,8 @@ export async function loader({ request }: { request: Request }) {
     /** 跟单节点待办：与 /orders 共用 order_nodes，完成即同步汇总进度 */
     orderNodes: actionableOrderNodes(user),
     sampleNodes: actionableSampleNodes(user),
+    sampleOverview: source === "samples" ? samplesPage(user, ...overviewParams("sampleOverview")) : null,
+    orderOverview: source === "orders" ? orderProgressPage(user, ...overviewParams("orderOverview")) : null,
     board,
     personal,
     dimension: filters.dimension ?? "all",
@@ -472,6 +486,18 @@ export default function TasksRoute(): React.ReactElement {
   // 企微导入抽屉：它产出的就是任务，所以入口挂在**本页页头**，不再单开一个导航页面
   const [importOpen, setImportOpen] = useState(false);
   const [orderImportOpen, setOrderImportOpen] = useState(false);
+  const [sourceParams, setSourceParams] = useSearchParams();
+  const taskSource = ["samples", "orders"].includes(sourceParams.get("source") ?? "") ? sourceParams.get("source")! : "tasks";
+  const setTaskSource = (source: string) =>
+    setSourceParams(
+      (previous) => {
+        const next = new URLSearchParams(previous);
+        if (source === "tasks") next.delete("source");
+        else next.set("source", source);
+        return next;
+      },
+      { preventScrollReset: true },
+    );
   const [orderTrackingOpen, setOrderTrackingOpen] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
   // 维度看板拖拽：draggingTaskId 标记正在拖的任务，dropTargetId 给目标卡片加高亮
@@ -988,342 +1014,360 @@ export default function TasksRoute(): React.ReactElement {
       {error ? <Alert type="error" showIcon title={error} /> : null}
       {list.get("task") && !selectedTask ? <Alert type="warning" showIcon title="该任务不存在，或你没有查看权限" /> : null}
 
-      <SampleNodeInbox nodes={data.sampleNodes} />
-      <OrderNodeInbox nodes={data.orderNodes} />
-
-      <Flex vertical gap="middle">
-        <TableToolbar>
-          {/* 筛选分两行：第一行是常用的搜索与范围，第二行是排序、视图开关与重置 */}
-          <Flex vertical gap="small" className="task-filters">
-            <Flex align="center" gap="small" wrap>
-              <Input.Search
-                allowClear
-                placeholder="搜索任务或负责人"
-                style={{ width: 240 }}
-                key={keyword}
-                defaultValue={keyword}
-                loading={busy}
-                onSearch={(value) => list.patch({ q: value.trim() })}
-              />
-              <Select
-                aria-label="任务维度"
-                value={data.dimension}
-                style={{ width: 170 }}
-                showSearch={{ optionFilterProp: "label" }}
-                options={[
-                  { value: "all", label: "全部维度" },
-                  { value: "unclassified", label: "未分类" },
-                  ...dimensionOptions,
-                  ...(!["all", "unclassified"].includes(data.dimension) &&
-                  !dimensionOptions.some((option) => option.value === data.dimension)
-                    ? [{ value: data.dimension, label: "维度不存在或已删除" }]
-                    : []),
-                  { value: "__new__", label: "+ 新建维度" },
-                ]}
-                onChange={(value: string) =>
-                  value === "__new__" ? setDimensionsOpen(true) : list.patch({ dimension: value === "all" ? null : value })
-                }
-              />
-              <Select
-                value={data.status}
-                options={STATUS_OPTIONS}
-                style={{ width: 120 }}
-                onChange={(value: string) => list.patch({ status: value === "all" ? null : value })}
-              />
-              <Select
-                value={data.assignee}
-                style={{ width: 160 }}
-                options={[
-                  { value: "all", label: "全部负责人" },
-                  { value: "mine", label: "我负责的" },
-                  { value: "unassigned", label: "未分配" },
-                  ...data.members.filter((member) => member.isActive).map((member) => ({ value: member.id, label: memberLabel(member) })),
-                ]}
-                onChange={(value: string) => list.patch({ assignee: value === "all" ? null : value })}
-              />
-              {canManage ? (
-                <Select
-                  aria-label="更新时间范围"
-                  value={data.range}
-                  options={[
-                    { value: "all", label: "全部时间" },
-                    { value: "week", label: "最近 7 天" },
-                    { value: "month", label: "最近 30 天" },
-                    { value: "custom", label: "自定义范围" },
-                  ]}
-                  style={{ width: 140 }}
-                  onChange={(value: string) => list.patch({ range: value === "all" ? null : value, from: null, to: null })}
+      <Tabs
+        activeKey={taskSource}
+        onChange={setTaskSource}
+        items={[
+          { key: "tasks", label: "日常任务" },
+          { key: "samples", label: `样品跟进（${data.sampleNodes.length}${data.sampleNodes.length === 20 ? "+" : ""}）` },
+          { key: "orders", label: `跟单跟进（${data.orderNodes.length}${data.orderNodes.length === 20 ? "+" : ""}）` },
+        ]}
+      />
+      {taskSource === "samples" ? (
+        <Flex vertical gap="middle">
+          <SampleNodeInbox nodes={data.sampleNodes} />
+          {data.sampleOverview && <SampleProgressOverview page={data.sampleOverview} />}
+        </Flex>
+      ) : taskSource === "orders" ? (
+        <Flex vertical gap="middle">
+          <OrderNodeInbox nodes={data.orderNodes} />
+          {data.orderOverview && <OrderProgressOverview page={data.orderOverview} />}
+        </Flex>
+      ) : (
+        <Flex vertical gap="middle">
+          <TableToolbar>
+            {/* 筛选分两行：第一行是常用的搜索与范围，第二行是排序、视图开关与重置 */}
+            <Flex vertical gap="small" className="task-filters">
+              <Flex align="center" gap="small" wrap>
+                <Input.Search
+                  allowClear
+                  placeholder="搜索任务或负责人"
+                  style={{ width: 240 }}
+                  key={keyword}
+                  defaultValue={keyword}
+                  loading={busy}
+                  onSearch={(value) => list.patch({ q: value.trim() })}
                 />
-              ) : null}
-              {canManage && data.range === "custom" ? (
-                <DatePicker.RangePicker
-                  value={data.from && data.to ? [dayjs(data.from), dayjs(data.to)] : null}
-                  style={{ maxWidth: "100%" }}
-                  onChange={(values) =>
-                    list.patch({ from: values?.[0]?.format("YYYY-MM-DD") ?? null, to: values?.[1]?.format("YYYY-MM-DD") ?? null })
+                <Select
+                  aria-label="任务维度"
+                  value={data.dimension}
+                  style={{ width: 170 }}
+                  showSearch={{ optionFilterProp: "label" }}
+                  options={[
+                    { value: "all", label: "全部维度" },
+                    { value: "unclassified", label: "未分类" },
+                    ...dimensionOptions,
+                    ...(!["all", "unclassified"].includes(data.dimension) &&
+                    !dimensionOptions.some((option) => option.value === data.dimension)
+                      ? [{ value: data.dimension, label: "维度不存在或已删除" }]
+                      : []),
+                    { value: "__new__", label: "+ 新建维度" },
+                  ]}
+                  onChange={(value: string) =>
+                    value === "__new__" ? setDimensionsOpen(true) : list.patch({ dimension: value === "all" ? null : value })
                   }
                 />
-              ) : null}
-              {isAdmin ? (
                 <Select
-                  value={data.org || "all"}
+                  value={data.status}
+                  options={STATUS_OPTIONS}
+                  style={{ width: 120 }}
+                  onChange={(value: string) => list.patch({ status: value === "all" ? null : value })}
+                />
+                <Select
+                  value={data.assignee}
                   style={{ width: 160 }}
                   options={[
-                    { value: "all", label: "全部组织" },
-                    ...data.organizations.map((org) => ({
-                      value: org.id,
-                      label: org.status === "archived" ? `${org.name}（已解散）` : org.name,
-                    })),
+                    { value: "all", label: "全部负责人" },
+                    { value: "mine", label: "我负责的" },
+                    { value: "unassigned", label: "未分配" },
+                    ...data.members.filter((member) => member.isActive).map((member) => ({ value: member.id, label: memberLabel(member) })),
                   ]}
-                  onChange={(value: string) => list.patch({ org: value === "all" ? null : value })}
+                  onChange={(value: string) => list.patch({ assignee: value === "all" ? null : value })}
                 />
-              ) : null}
-            </Flex>
-            <Flex align="center" gap="middle" wrap>
-              <Select
-                aria-label="任务排序"
-                value={`${data.tasks.sort.key}:${data.tasks.sort.direction}`}
-                style={{ width: 200 }}
-                options={[
-                  { value: "priority:asc", label: "优先级：高优先在前" },
-                  { value: "priority:desc", label: "优先级：低优先在前" },
-                  { value: "updatedAt:desc", label: "更新时间：最近在前" },
-                  { value: "updatedAt:asc", label: "更新时间：最早在前" },
-                  { value: "dueDate:asc", label: "截止日期：最近在前" },
-                  { value: "dueDate:desc", label: "截止日期：最晚在前" },
-                  { value: "title:asc", label: "任务标题：升序" },
-                  { value: "title:desc", label: "任务标题：降序" },
-                  { value: "progress:asc", label: "进度：升序" },
-                  { value: "progress:desc", label: "进度：降序" },
-                ]}
-                onChange={(value: string) => {
-                  const [sort, order] = value.split(":");
-                  list.patch({ sort: sort ?? null, order: order ?? null });
-                }}
-              />
-              <Flex align="center" gap="middle" wrap className="task-toolbar-switches">
-                <Flex align="center" gap={6}>
-                  <Switch
-                    aria-label="隐藏本人已处理"
-                    size="small"
-                    checked={data.hideHandled}
-                    onChange={(checked) => list.patch({ hideHandled: checked ? "1" : null })}
-                  />
-                  <Typography.Text type="secondary">隐藏已处理</Typography.Text>
-                </Flex>
-                <Flex align="center" gap={6}>
-                  <Switch
-                    aria-label="维度看板视图"
-                    size="small"
-                    checked={data.checklist}
-                    onChange={(checked) => list.patch({ view: checked ? "checklist" : null })}
-                  />
-                  <Typography.Text type="secondary">维度看板</Typography.Text>
-                </Flex>
                 {canManage ? (
-                  <Flex align="center" gap={6}>
-                    <Switch
-                      aria-label="显示归档"
-                      size="small"
-                      checked={data.includeArchived}
-                      onChange={(checked) => list.patch({ archived: checked ? "1" : null })}
-                    />
-                    <Typography.Text type="secondary">显示归档</Typography.Text>
-                  </Flex>
+                  <Select
+                    aria-label="更新时间范围"
+                    value={data.range}
+                    options={[
+                      { value: "all", label: "全部时间" },
+                      { value: "week", label: "最近 7 天" },
+                      { value: "month", label: "最近 30 天" },
+                      { value: "custom", label: "自定义范围" },
+                    ]}
+                    style={{ width: 140 }}
+                    onChange={(value: string) => list.patch({ range: value === "all" ? null : value, from: null, to: null })}
+                  />
+                ) : null}
+                {canManage && data.range === "custom" ? (
+                  <DatePicker.RangePicker
+                    value={data.from && data.to ? [dayjs(data.from), dayjs(data.to)] : null}
+                    style={{ maxWidth: "100%" }}
+                    onChange={(values) =>
+                      list.patch({ from: values?.[0]?.format("YYYY-MM-DD") ?? null, to: values?.[1]?.format("YYYY-MM-DD") ?? null })
+                    }
+                  />
+                ) : null}
+                {isAdmin ? (
+                  <Select
+                    value={data.org || "all"}
+                    style={{ width: 160 }}
+                    options={[
+                      { value: "all", label: "全部组织" },
+                      ...data.organizations.map((org) => ({
+                        value: org.id,
+                        label: org.status === "archived" ? `${org.name}（已解散）` : org.name,
+                      })),
+                    ]}
+                    onChange={(value: string) => list.patch({ org: value === "all" ? null : value })}
+                  />
                 ) : null}
               </Flex>
-              {filtered || list.get("sort") || list.get("order") ? (
-                <Button color="default" variant="text" size="small" onClick={() => list.reset()}>
-                  重置筛选
-                </Button>
-              ) : null}
-              <Typography.Text type="secondary" className="task-filter-count">
-                共 {data.tasks.total} 个任务{filtered ? "（已筛选）" : ""}
+              <Flex align="center" gap="middle" wrap>
+                <Select
+                  aria-label="任务排序"
+                  value={`${data.tasks.sort.key}:${data.tasks.sort.direction}`}
+                  style={{ width: 200 }}
+                  options={[
+                    { value: "priority:asc", label: "优先级：高优先在前" },
+                    { value: "priority:desc", label: "优先级：低优先在前" },
+                    { value: "updatedAt:desc", label: "更新时间：最近在前" },
+                    { value: "updatedAt:asc", label: "更新时间：最早在前" },
+                    { value: "dueDate:asc", label: "截止日期：最近在前" },
+                    { value: "dueDate:desc", label: "截止日期：最晚在前" },
+                    { value: "title:asc", label: "任务标题：升序" },
+                    { value: "title:desc", label: "任务标题：降序" },
+                    { value: "progress:asc", label: "进度：升序" },
+                    { value: "progress:desc", label: "进度：降序" },
+                  ]}
+                  onChange={(value: string) => {
+                    const [sort, order] = value.split(":");
+                    list.patch({ sort: sort ?? null, order: order ?? null });
+                  }}
+                />
+                <Flex align="center" gap="middle" wrap className="task-toolbar-switches">
+                  <Flex align="center" gap={6}>
+                    <Switch
+                      aria-label="隐藏本人已处理"
+                      size="small"
+                      checked={data.hideHandled}
+                      onChange={(checked) => list.patch({ hideHandled: checked ? "1" : null })}
+                    />
+                    <Typography.Text type="secondary">隐藏已处理</Typography.Text>
+                  </Flex>
+                  <Flex align="center" gap={6}>
+                    <Switch
+                      aria-label="维度看板视图"
+                      size="small"
+                      checked={data.checklist}
+                      onChange={(checked) => list.patch({ view: checked ? "checklist" : null })}
+                    />
+                    <Typography.Text type="secondary">维度看板</Typography.Text>
+                  </Flex>
+                  {canManage ? (
+                    <Flex align="center" gap={6}>
+                      <Switch
+                        aria-label="显示归档"
+                        size="small"
+                        checked={data.includeArchived}
+                        onChange={(checked) => list.patch({ archived: checked ? "1" : null })}
+                      />
+                      <Typography.Text type="secondary">显示归档</Typography.Text>
+                    </Flex>
+                  ) : null}
+                </Flex>
+                {filtered || list.get("sort") || list.get("order") ? (
+                  <Button color="default" variant="text" size="small" onClick={() => list.reset()}>
+                    重置筛选
+                  </Button>
+                ) : null}
+                <Typography.Text type="secondary" className="task-filter-count">
+                  共 {data.tasks.total} 个任务{filtered ? "（已筛选）" : ""}
+                </Typography.Text>
+              </Flex>
+            </Flex>
+          </TableToolbar>
+
+          <Card variant="outlined" size="small" className="task-overview">
+            <Flex align="center" justify="space-between" gap="middle" wrap>
+              <div className="task-metrics">
+                {canManage ? (
+                  <>
+                    {/* 统计由服务端按同一套筛选条件算（页面手里只有一页，数 rows 会随翻页变化） */}
+                    <TaskMetric label="任务总数" value={data.stats.total} unit="个" />
+                    <TaskMetric
+                      label="完成率"
+                      value={data.stats.total ? Math.round((data.stats.completed / data.stats.total) * 100) : 0}
+                      unit="%"
+                    />
+                    <TaskMetric label="待验收" value={data.stats.pendingReview} unit="个" />
+                    <TaskMetric label="已逾期" value={data.stats.overdue} unit="个" tone="danger" />
+                  </>
+                ) : null}
+                <TaskMetric label="我的处理" value={`已处理 ${data.stats.handled} / ${data.stats.total}`} />
+              </div>
+              <Typography.Text type="secondary" className="task-overview-note">
+                仅本人 · 进度另行汇报{data.checklist && data.dimensions.length ? " · 拖动任务可移动维度" : ""}
               </Typography.Text>
             </Flex>
-          </Flex>
-        </TableToolbar>
+          </Card>
 
-        <Card variant="outlined" size="small" className="task-overview">
-          <Flex align="center" justify="space-between" gap="middle" wrap>
-            <div className="task-metrics">
-              {canManage ? (
-                <>
-                  {/* 统计由服务端按同一套筛选条件算（页面手里只有一页，数 rows 会随翻页变化） */}
-                  <TaskMetric label="任务总数" value={data.stats.total} unit="个" />
-                  <TaskMetric
-                    label="完成率"
-                    value={data.stats.total ? Math.round((data.stats.completed / data.stats.total) * 100) : 0}
-                    unit="%"
-                  />
-                  <TaskMetric label="待验收" value={data.stats.pendingReview} unit="个" />
-                  <TaskMetric label="已逾期" value={data.stats.overdue} unit="个" tone="danger" />
-                </>
-              ) : null}
-              <TaskMetric label="我的处理" value={`已处理 ${data.stats.handled} / ${data.stats.total}`} />
-            </div>
-            <Typography.Text type="secondary" className="task-overview-note">
-              仅本人 · 进度另行汇报{data.checklist && data.dimensions.length ? " · 拖动任务可移动维度" : ""}
-            </Typography.Text>
-          </Flex>
-        </Card>
-
-        {canManage ? (
-          <SelectionAlert count={selectedKeys.length} noun="个任务" onClear={() => setSelectedKeys([])}>
-            {activeSelection.length ? (
-              <Button
-                size="small"
-                onClick={() =>
-                  confirmAction(modal, {
-                    title: `归档选中的 ${activeSelection.length} 个任务？`,
-                    content: "归档后从默认列表隐藏，可随时恢复。",
-                    okText: "批量归档",
-                    onOk: () => post({ intent: "bulk-archive", ids: activeSelection.map((task) => task.id) }),
-                  })
-                }
-              >
-                批量归档
-              </Button>
-            ) : null}
-            {archivedSelection ? (
-              <>
-                <Button size="small" onClick={() => post({ intent: "bulk-restore", ids: selectedKeys })}>
-                  批量恢复
-                </Button>
+          {canManage ? (
+            <SelectionAlert count={selectedKeys.length} noun="个任务" onClear={() => setSelectedKeys([])}>
+              {activeSelection.length ? (
                 <Button
                   size="small"
-                  color="danger"
-                  variant="outlined"
                   onClick={() =>
-                    confirmDanger(modal, {
-                      title: `彻底删除选中的 ${selectedKeys.length} 个任务？`,
-                      content: "删除后连同评论与进度记录一并移除，无法恢复。",
-                      okText: "批量删除",
-                      onOk: () => post({ intent: "bulk-delete", ids: selectedKeys }),
+                    confirmAction(modal, {
+                      title: `归档选中的 ${activeSelection.length} 个任务？`,
+                      content: "归档后从默认列表隐藏，可随时恢复。",
+                      okText: "批量归档",
+                      onOk: () => post({ intent: "bulk-archive", ids: activeSelection.map((task) => task.id) }),
                     })
                   }
                 >
-                  批量删除
+                  批量归档
                 </Button>
-              </>
-            ) : null}
-          </SelectionAlert>
-        ) : null}
-
-        {data.checklist ? (
-          data.board.length ? (
-            <div className="task-board">
-              {boardSections.map(({ group, orderGroups, manualTasks }) => {
-                const tone = dimensionToneById[group.id];
-                const droppable = group.id !== "unclassified";
-                return (
-                  <Card
-                    key={group.id}
+              ) : null}
+              {archivedSelection ? (
+                <>
+                  <Button size="small" onClick={() => post({ intent: "bulk-restore", ids: selectedKeys })}>
+                    批量恢复
+                  </Button>
+                  <Button
+                    size="small"
+                    color="danger"
                     variant="outlined"
-                    className={`task-board-card${dropTargetId === group.id ? " is-drop-target" : ""}`}
-                    styles={{ body: { padding: 0, display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } }}
-                    // 拖到维度卡 = 移动；「未分类」不是真实维度，不作为落点
-                    onDragOver={(event) => {
-                      if (!droppable || !draggingTaskId) return;
-                      event.preventDefault();
-                      event.dataTransfer.dropEffect = "move";
-                      if (dropTargetId !== group.id) setDropTargetId(group.id);
-                    }}
-                    onDragLeave={(event) => {
-                      if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) setDropTargetId(null);
-                    }}
-                    onDrop={(event) => {
-                      event.preventDefault();
-                      const taskId = event.dataTransfer.getData(TASK_DRAG_TYPE) || draggingTaskId;
-                      setDraggingTaskId(null);
-                      setDropTargetId(null);
-                      if (droppable && taskId) moveTaskToDimension(taskId, group.id);
-                    }}
+                    onClick={() =>
+                      confirmDanger(modal, {
+                        title: `彻底删除选中的 ${selectedKeys.length} 个任务？`,
+                        content: "删除后连同评论与进度记录一并移除，无法恢复。",
+                        okText: "批量删除",
+                        onOk: () => post({ intent: "bulk-delete", ids: selectedKeys }),
+                      })
+                    }
                   >
-                    <div className="task-board-head">
-                      <span className="task-board-dimension" style={tone ?? {}}>
-                        {group.name}
-                      </span>
-                      <span className="task-board-count">{group.total}</span>
-                    </div>
-                    <div className="task-board-body">
-                      {orderGroups.length || manualTasks.length ? (
-                        <>
-                          {orderGroups.map(({ contract, tasks }) => (
-                            <div className="task-board-contract-group" key={contract}>
-                              <div className="task-board-contract-head">
-                                <span className="task-board-contract-name">{contract}</span>
-                                <span className="task-board-count">{tasks.length}</span>
+                    批量删除
+                  </Button>
+                </>
+              ) : null}
+            </SelectionAlert>
+          ) : null}
+
+          {data.checklist ? (
+            data.board.length ? (
+              <div className="task-board">
+                {boardSections.map(({ group, orderGroups, manualTasks }) => {
+                  const tone = dimensionToneById[group.id];
+                  const droppable = group.id !== "unclassified";
+                  return (
+                    <Card
+                      key={group.id}
+                      variant="outlined"
+                      className={`task-board-card${dropTargetId === group.id ? " is-drop-target" : ""}`}
+                      styles={{ body: { padding: 0, display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } }}
+                      // 拖到维度卡 = 移动；「未分类」不是真实维度，不作为落点
+                      onDragOver={(event) => {
+                        if (!droppable || !draggingTaskId) return;
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = "move";
+                        if (dropTargetId !== group.id) setDropTargetId(group.id);
+                      }}
+                      onDragLeave={(event) => {
+                        if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) setDropTargetId(null);
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        const taskId = event.dataTransfer.getData(TASK_DRAG_TYPE) || draggingTaskId;
+                        setDraggingTaskId(null);
+                        setDropTargetId(null);
+                        if (droppable && taskId) moveTaskToDimension(taskId, group.id);
+                      }}
+                    >
+                      <div className="task-board-head">
+                        <span className="task-board-dimension" style={tone ?? {}}>
+                          {group.name}
+                        </span>
+                        <span className="task-board-count">{group.total}</span>
+                      </div>
+                      <div className="task-board-body">
+                        {orderGroups.length || manualTasks.length ? (
+                          <>
+                            {orderGroups.map(({ contract, tasks }) => (
+                              <div className="task-board-contract-group" key={contract}>
+                                <div className="task-board-contract-head">
+                                  <span className="task-board-contract-name">{contract}</span>
+                                  <span className="task-board-count">{tasks.length}</span>
+                                </div>
+                                <div className="task-board-contract-items">
+                                  {tasks.map((task) => renderBoardTask(task, `${contract} ${task.orderFactory ?? ""}`.trim()))}
+                                </div>
                               </div>
-                              <div className="task-board-contract-items">
-                                {tasks.map((task) => renderBoardTask(task, `${contract} ${task.orderFactory ?? ""}`.trim()))}
-                              </div>
-                            </div>
-                          ))}
-                          {manualTasks.map((task) => renderBoardTask(task))}
-                          {group.total > group.tasks.length ? (
-                            <Button
-                              type="link"
-                              size="small"
-                              disabled={busy}
-                              onClick={() => list.patch({ [`show-${group.id}`]: String(group.tasks.length + 30) })}
-                            >
-                              加载更多（剩余 {group.total - group.tasks.length}）
-                            </Button>
-                          ) : null}
-                        </>
-                      ) : (
-                        <div className="task-board-empty">
-                          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有任务" />
-                        </div>
-                      )}
-                    </div>
-                  </Card>
-                );
-              })}
-            </div>
+                            ))}
+                            {manualTasks.map((task) => renderBoardTask(task))}
+                            {group.total > group.tasks.length ? (
+                              <Button
+                                type="link"
+                                size="small"
+                                disabled={busy}
+                                onClick={() => list.patch({ [`show-${group.id}`]: String(group.tasks.length + 30) })}
+                              >
+                                加载更多（剩余 {group.total - group.tasks.length}）
+                              </Button>
+                            ) : null}
+                          </>
+                        ) : (
+                          <div className="task-board-empty">
+                            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有任务" />
+                          </div>
+                        )}
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            ) : (
+              <Card variant="outlined">
+                <Empty description="没有符合条件的任务" />
+              </Card>
+            )
           ) : (
-            <Card variant="outlined">
-              <Empty description="没有符合条件的任务" />
-            </Card>
-          )
-        ) : (
-          <Table<TaskRow>
-            {...table}
-            rowKey="id"
-            size="middle"
-            dataSource={rows}
-            loading={busy}
-            {...(canManage
-              ? {
-                  rowSelection: {
-                    selectedRowKeys: selectedKeys,
-                    onChange: (keys: React.Key[]) => setSelectedKeys(keys),
-                  },
-                }
-              : {})}
-            pagination={paging.pagination}
-            onChange={paging.onTableChange}
-            locale={{
-              emptyText: (
-                <Empty
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={
-                    <Space orientation="vertical" size={2}>
-                      <Typography.Text strong>{filtered ? "没有符合条件的任务" : "暂无任务"}</Typography.Text>
-                      <Typography.Text type="secondary">
-                        {filtered ? "调整筛选条件，或重置后查看全部任务。" : "点击右上角「新建任务」派发第一条任务。"}
-                      </Typography.Text>
-                    </Space>
+            <Table<TaskRow>
+              {...table}
+              rowKey="id"
+              size="middle"
+              dataSource={rows}
+              loading={busy}
+              {...(canManage
+                ? {
+                    rowSelection: {
+                      selectedRowKeys: selectedKeys,
+                      onChange: (keys: React.Key[]) => setSelectedKeys(keys),
+                    },
                   }
-                >
-                  {filtered ? <Button onClick={() => list.reset()}>重置筛选</Button> : null}
-                </Empty>
-              ),
-            }}
-          />
-        )}
-      </Flex>
+                : {})}
+              pagination={paging.pagination}
+              onChange={paging.onTableChange}
+              locale={{
+                emptyText: (
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description={
+                      <Space orientation="vertical" size={2}>
+                        <Typography.Text strong>{filtered ? "没有符合条件的任务" : "暂无任务"}</Typography.Text>
+                        <Typography.Text type="secondary">
+                          {filtered ? "调整筛选条件，或重置后查看全部任务。" : "点击右上角「新建任务」派发第一条任务。"}
+                        </Typography.Text>
+                      </Space>
+                    }
+                  >
+                    {filtered ? <Button onClick={() => list.reset()}>重置筛选</Button> : null}
+                  </Empty>
+                ),
+              }}
+            />
+          )}
+        </Flex>
+      )}
 
       {/* 表单抽屉（编辑 / 改派）开着时不挂详情抽屉：两个同侧抽屉叠在一起会互相盖住，也让层级变得不可预期 */}
       {selectedTask && !editingTask && !reassigningTask && !importOpen && !orderImportOpen && !dimensionsOpen ? (

@@ -175,9 +175,10 @@ function parseWithHeader(sheetName: string, grid: unknown[][], header: HeaderLay
     if (rawRequired && !sample.requiredSampleDate) errors.push(`要求到样时间不是有效日期：${rawRequired}`);
 
     if (sample.itemNo) {
-      const firstRow = seen.get(sample.itemNo);
-      if (firstRow !== undefined) errors.push(`与第 ${firstRow} 行货号重复，该行未导入`);
-      else seen.set(sample.itemNo, rowNumber);
+      const key = JSON.stringify([sample.itemNo, sample.factory]);
+      const firstRow = seen.get(key);
+      if (firstRow !== undefined) errors.push(`与第 ${firstRow} 行货号和工厂重复，该行未导入`);
+      else seen.set(key, rowNumber);
     }
 
     rows.push({

@@ -1,9 +1,9 @@
 {
   "meta": {
-    "generatedAt": "2026-12-10T09:32:15.844Z",
+    "generatedAt": "2026-12-15T08:25:25.040Z",
     "entry": "npm run serve",
     "node": "22.22.2",
-    "caseCount": 460
+    "caseCount": 462
   },
   "responses": [
     {
@@ -8392,6 +8392,102 @@
           "message": "缺少申请编号"
         }
       }
+    },
+    {
+      "name": "orders.sample-link.missing-order",
+      "role": "memberA",
+      "request": {
+        "method": "POST",
+        "path": "/orders.data",
+        "body": {
+          "intent": "sample-link",
+          "orderId": "missing-order",
+          "sampleIds": [
+            "sample-one",
+            "sample-two"
+          ]
+        }
+      },
+      "status": 404,
+      "headers": {
+        "contentType": "text/x-script; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": false,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": false
+      },
+      "body": [
+        {
+          "_1": 2
+        },
+        "data",
+        {
+          "_3": 4,
+          "_5": 6
+        },
+        "ok",
+        false,
+        "error",
+        {
+          "_7": 8,
+          "_9": 10
+        },
+        "code",
+        "NOT_FOUND",
+        "message",
+        "未找到该订单"
+      ]
+    },
+    {
+      "name": "orders.sample-link.invalid-input",
+      "role": "memberA",
+      "request": {
+        "method": "POST",
+        "path": "/orders.data",
+        "body": {
+          "intent": "sample-link",
+          "sampleIds": []
+        }
+      },
+      "status": 400,
+      "headers": {
+        "contentType": "text/x-script; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": false,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": false
+      },
+      "body": [
+        {
+          "_1": 2
+        },
+        "data",
+        {
+          "_3": 4,
+          "_5": 6
+        },
+        "ok",
+        false,
+        "error",
+        {
+          "_7": 8,
+          "_9": 10
+        },
+        "code",
+        "VALIDATION_ERROR",
+        "message",
+        "参数不完整"
+      ]
     },
     {
       "name": "samples.list.anon",

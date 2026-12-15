@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { db, hash, now, one, rows, run, type User } from "../db.server";
 import { isLeadershipUser } from "./access.server";
-import { ORDER_NODE_CATALOG, PRODUCT_NODE_CATALOG, type OrderNodeDefinition } from "./catalog";
+import { ORDER_NODE_CATALOG, type OrderNodeDefinition } from "./catalog";
 import { createCollaborationRequest } from "./collaboration-requests.server";
 import { parseOrderTrackingWorkbook, type OrderParseResult, type ParsedOrderNode, type ParsedOrderRow } from "./parse.server";
 import { ensureOrderNodeRules, recomputeOrderDueDates } from "./rule-store.server";
@@ -130,18 +130,21 @@ export function previewOrderImport(user: User, buffer: Buffer, orgIdInput: strin
   const itemNos = [...new Set(parsed.rows.map((row) => row.order.itemNo).filter(Boolean))];
   const matchedByItem = new Map<string, number>();
   if (itemNos.length) {
-    for (const row of rows<{ itemNo: string; n: number }>(
+    for (const row of rows<{ itemNo: string; factory: string; n: number }>(
       db(),
-      `SELECT item_no AS itemNo, COUNT(*) AS n FROM sample_products
-        WHERE item_no IN (${itemNos.map(() => "?").join(",")}) GROUP BY item_no`,
+      `SELECT s.item_no AS itemNo, trim(s.factory) AS factory, COUNT(*) AS n FROM sample_products s
+        JOIN organizations org ON org.id=s.org_id AND org.status='active'
+        WHERE s.item_no IN (${itemNos.map(() => "?").join(",")}) AND trim(s.factory)<>'' GROUP BY s.item_no, trim(s.factory)`,
       ...itemNos,
     )) {
-      matchedByItem.set(String(row.itemNo), Number(row.n));
+      matchedByItem.set(JSON.stringify([row.itemNo, row.factory]), Number(row.n));
     }
   }
   const rowsOut: ImportPreviewRow[] = parsed.rows.map((row) => {
     const conflict = row.errors.length ? null : findOtherUsersOrder(row, user.id);
-    const matchedSampleCount = row.order.itemNo ? (matchedByItem.get(row.order.itemNo) ?? 0) : 0;
+    const matchedSampleCount = row.order.itemNo
+      ? (matchedByItem.get(JSON.stringify([row.order.itemNo, row.order.factory.trim()])) ?? 0)
+      : 0;
     return {
       row: row.row,
       contract: row.order.customerContractNo,
@@ -416,38 +419,6 @@ function writeNode(orderId: string, write: NodeWrite, salesperson: { id: string 
   }
 }
 
-function writeProductMounts(orderId: string, stamp: string): void {
-  const database = db();
-  for (const definition of PRODUCT_NODE_CATALOG) {
-    const exists = one<{ id: string }>(database, "SELECT id FROM order_nodes WHERE order_id=? AND node_code=?", orderId, definition.code);
-    if (exists) continue;
-    run(
-      database,
-      `INSERT INTO order_nodes(id,order_id,node_code,node_name,seq,department,status,is_mounted,assignee_id,assignee_name,
-              due_date,completed_at,completed_by,completed_by_name,remark,raw_mark,source_kind,updated_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      randomUUID(),
-      orderId,
-      definition.code,
-      definition.label,
-      definition.seq,
-      "product",
-      "pending",
-      0,
-      null,
-      "",
-      null,
-      null,
-      null,
-      "",
-      "",
-      "",
-      "manual",
-      stamp,
-    );
-  }
-}
-
 function recompute(database = db(), orderId: string): void {
   const stats = one<{ applicable: number; done: number }>(
     database,
@@ -585,7 +556,6 @@ export function importOrderTracking(
             run(database, "UPDATE sales_orders SET item_no=?, updated_at=? WHERE id=?", nextItemNo, stamp, order.id);
             autoLinked = syncSampleLinksForOrder(database, order.id, nextItemNo) > 0;
           }
-          run(database, "DELETE FROM sample_order_links WHERE order_id=? AND source='manual'", order.id);
           run(
             database,
             "INSERT OR IGNORE INTO sample_order_links(sample_id,order_id,source,matched_at) VALUES(?,?,'manual',?)",
@@ -607,7 +577,6 @@ export function importOrderTracking(
         for (const write of writes) {
           writeNode(order.id, write, { id: user.id, name: user.name }, stamp);
         }
-        writeProductMounts(order.id, stamp);
         // 节点写完才能解析「上游节点完成日」这类锚点，统一在这一步落截止日
         recomputeOrderDueDates(database, order.id);
         recompute(database, order.id);
@@ -677,7 +646,7 @@ function validManualDate(value: string | null | undefined): boolean {
   return /^\d{4}-\d{2}-\d{2}$/u.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime());
 }
 
-/** 手动新建订单：建订单头 + 27 个待办节点 + 产品部挂载位，并按货号补齐样品关联 */
+/** 手动新建订单：建订单头 + 27 个待办节点，并按货号和工厂补齐样品关联 */
 export function createOrderManually(user: User, input: ManualOrderInput, orgIdInput: string): ManualOrderOutcome {
   if (isLeadershipUser(user)) return { ok: false, code: "FORBIDDEN", message: "领导组为全局只读，不能新建订单", status: 403 };
   const orgId = user.role === "admin" ? orgIdInput.trim() : (user.orgId ?? "");
@@ -767,7 +736,6 @@ export function createOrderManually(user: User, input: ManualOrderInput, orgIdIn
       rawMark: "",
     }));
     for (const write of writes) writeNode(order.id, write, { id: user.id, name: user.name }, stamp);
-    writeProductMounts(order.id, stamp);
     recomputeOrderDueDates(database, order.id);
     recompute(database, order.id);
     syncSampleLinksForOrder(database, order.id, row.order.itemNo);

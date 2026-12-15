@@ -104,7 +104,7 @@ P2 起 `sessionUser` 用成员表覆盖当前组织与角色（`POST /api/sessio
 | 表                             | 关键字段                                                                                                                                | 说明                                                                                                                                                |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `sales_orders`                 | `org_id`, `customer_contract_no`, `item_no`, `factory_contract_no`, `factory_contract_due`, `customer_contract_etd`, `progress_percent` | 订单头：10 个订单信息字段 + 货号（选填）原样落库；业务唯一键 `(org_id, 客户合同号, COALESCE(NULLIF(工厂合同号, ''), 工厂, ''))`；货号用于关联样品表 |
-| `order_nodes`                  | `order_id`, `node_code`, `status`, `assignee_id`, `due_date`, `completed_at`, `completed_by`, `remark`                                  | 27 个销售节点 + 2 个产品部挂载位；四元结构 = 节点 + 状态 + 完成时间 + 责任人                                                                        |
+| `order_nodes`                  | `order_id`, `node_code`, `status`, `assignee_id`, `due_date`, `completed_at`, `completed_by`, `remark`                                  | 27 个销售节点；041 停用产品部挂载位，旧节点与审计保留，新订单不再生成                                                                               |
 | `order_node_rules`             | `org_id`, `node_code`, `anchor`, `lead_days`, `anchor_node_code`, `day_type`, `dependency_codes`                                        | 按组织的节点时效与串行依赖；锚点为交期 / 订单导入日 / 验货日期 / 上游节点完成日，行内空值回退代码目录默认值                                         |
 | `order_node_events`            | `order_id`, `node_id`, `action`, `from_status`, `to_status`, `actor_id`, `created_at`                                                   | 完成 / 重开 / 不适用 / 恢复 / 改派 / 挂载 / 导入的审计流水                                                                                          |
 | `order_import_batches`         | `file_sha256`, `total_rows`, `success_rows`, `failed_rows`, `failure_json`                                                              | 每次导入的批次结果与失败行明细                                                                                                                      |
@@ -122,14 +122,14 @@ P2 起 `sessionUser` 用成员表覆盖当前组织与角色（`POST /api/sessio
 `progress_percent` = 已完成 / 非不适用销售节点，全部不适用时记 100%（产品部挂载位不计入）。
 已完成与不适用都视为满足下游前置。详见 [`ORDER_TRACKING.md`](ORDER_TRACKING.md)。
 
-### 产品部样品跟进（5，迁移 035 / 036 / 037 / 040）
+### 产品部样品跟进（5，迁移 035 / 036 / 037 / 040 / 041）
 
 | 表                      | 关键字段                                                                                                          | 说明                                                                                               |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `sample_products`       | `org_id`, `item_no`, `sample_type`, `designer`, `factory`, `color`, `planned_sample_date`, `required_sample_date` | 一行 = 一个样品；组织内货号唯一，是关联销售跟单表的唯一媒介                                        |
+| `sample_products`       | `org_id`, `item_no`, `sample_type`, `designer`, `factory`, `color`, `planned_sample_date`, `required_sample_date` | 一行 = 一个样品；唯一键为 `(org_id, item_no, factory)`，同货号不同工厂分别保存                     |
 | `sample_nodes`          | `sample_id`, `node_code`, `status`, `due_date`, `completed_at`, `completed_by`, `remark`                          | 11 个产品部跟进节点（高清图以 remark 存路径/链接）；高清图 / QA 按到样后 5 / 10 个工作日估算截止日 |
 | `sample_node_events`    | `sample_id`, `node_id`, `action`, `from_status`, `to_status`, `actor_id`                                          | 产品部完成 / 重开 / 不适用 / 恢复 / 导入的审计流水                                                 |
-| `sample_order_links`    | `(sample_id, order_id)`, `source`, `matched_at`                                                                   | 货号 ↔ 订单关联；订单导入或样品导入时按货号自动生成，一货号可对多张跟单表                          |
+| `sample_order_links`    | `(sample_id, order_id)`, `source`, `matched_at`                                                                   | 样品 ↔ 订单多对多；`item_no` 来源按货号和非空工厂名匹配，`manual` 来源由详情多选追加且导入时保留   |
 | `sample_import_batches` | `file_sha256`, `total_rows`, `success_rows`, `failed_rows`, `failure_json`                                        | 样品表每次导入的批次结果与失败行明细                                                               |
 
 `sample_nodes.status`：`pending` / `done` / `skipped`；`progress` 由已完成 / 非不适用节点实时聚合，不存第二份。
@@ -137,6 +137,8 @@ P2 起 `sessionUser` 用成员表覆盖当前组织与角色（`POST /api/sessio
 产品部完成节点时按 `sample_order_links` 通知每张关联订单的导入人。样品节点的「是否需要线验」是派生值：
 同货号 `factory_contract_due` 最早的首单完成销售「是否线验」后，该节点自动变为不需要（skipped）。
 详见 [`SAMPLE_TRACKING.md`](SAMPLE_TRACKING.md)。
+
+041 会重建自动关联（工厂名两端空格忽略，空工厂不猜测匹配），保留手动关联。旧产品部挂载位只设为未挂载，审计记录保留；服务端拒绝再操作这些节点。
 
 ### 协作（1）
 

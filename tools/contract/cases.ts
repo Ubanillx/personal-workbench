@@ -743,6 +743,20 @@ export const CASES: ContractCase[] = [
   },
 
   // 产品部样品跟进（035）：夹具库没有样品，列表与导出走空集边界
+  {
+    name: "orders.sample-link.missing-order",
+    role: "memberA",
+    method: "POST",
+    path: "/orders.data",
+    body: { intent: "sample-link", orderId: "missing-order", sampleIds: ["sample-one", "sample-two"] },
+  },
+  {
+    name: "orders.sample-link.invalid-input",
+    role: "memberA",
+    method: "POST",
+    path: "/orders.data",
+    body: { intent: "sample-link", sampleIds: [] },
+  },
   { name: "samples.list.anon", role: "anon", method: "GET", path: "/api/samples" },
   { name: "samples.list.memberA", role: "memberA", method: "GET", path: "/api/samples" },
   { name: "samples.list.managerA", role: "managerA", method: "GET", path: "/api/samples" },

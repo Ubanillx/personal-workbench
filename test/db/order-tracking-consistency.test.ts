@@ -21,6 +21,9 @@ import {
   deleteSample,
   listSamples,
   linkSampleToOrder,
+  linkSamplesToOrder,
+  orderSampleProgress,
+  syncSampleLinksForOrder,
   updateSampleNode,
 } from "../../app/lib/sample-tracking/store.server";
 
@@ -317,7 +320,7 @@ test("无货号订单可在详情里补关联未关联样品，并回填货号",
   assert.ok(link, "详情补关联应写入 sample_order_links");
 
   const again = linkSampleToOrder(tracker, orderId, sampleId);
-  assert.equal(again.ok, false, "已有货号后不再允许手动补关联");
+  assert.equal(again.ok, true, "已有货号仍可关联，重复关联保持幂等");
 
   const secondOrder = seedOrder(salesOrg, tracker.id, "DETAIL-ORDER-2", "工厂 D2", "F-DETAIL-2");
   const reused = linkSampleToOrder(tracker, secondOrder, sampleId);
@@ -326,7 +329,85 @@ test("无货号订单可在详情里补关联未关联样品，并回填货号",
   assert.equal(linkCount.n, 2, "同一张样品可以继续关联其他无货号订单");
 });
 
-test("手动新建样品生成 11 个节点，并按货号关联已有订单", () => {
+test("041 迁移纠正同货号错厂自动关联，保留手动关联与历史节点", () => {
+  const legacy = new DatabaseSync(":memory:");
+  try {
+    legacy.exec(`
+      CREATE TABLE organizations(id TEXT PRIMARY KEY, status TEXT);
+      CREATE TABLE sample_products(id TEXT PRIMARY KEY, org_id TEXT, item_no TEXT, factory TEXT);
+      CREATE UNIQUE INDEX idx_sample_products_item ON sample_products(org_id,item_no);
+      CREATE TABLE sales_orders(id TEXT PRIMARY KEY, item_no TEXT, factory TEXT);
+      CREATE TABLE sample_order_links(sample_id TEXT, order_id TEXT, source TEXT, matched_at TEXT, PRIMARY KEY(sample_id,order_id));
+      CREATE TABLE order_nodes(id TEXT, department TEXT, is_mounted INTEGER, status TEXT);
+      INSERT INTO organizations VALUES('product','active');
+      INSERT INTO sample_products VALUES('sample','product','ITEM','Factory A');
+      INSERT INTO sales_orders VALUES('correct','ITEM',' Factory A '),('wrong','ITEM','Factory B'),('manual','OTHER','Factory C');
+      INSERT INTO sample_order_links VALUES('sample','correct','item_no','old'),('sample','wrong','item_no','old'),('sample','manual','manual','old');
+      INSERT INTO order_nodes VALUES('legacy-product','product',1,'done'),('sales','sales',1,'done');
+    `);
+    legacy.exec(fs.readFileSync(path.resolve("server/src/db/migrations/041_order_sample_multi_link.sql"), "utf8"));
+    assert.deepEqual(
+      legacy
+        .prepare("SELECT order_id FROM sample_order_links ORDER BY order_id")
+        .all()
+        .map((row) => row.order_id),
+      ["correct", "manual"],
+    );
+    const retired = legacy.prepare("SELECT is_mounted,status FROM order_nodes WHERE id='legacy-product'").get();
+    assert.equal(retired?.is_mounted, 0);
+    assert.equal(retired?.status, "done");
+    assert.equal(legacy.prepare("SELECT is_mounted FROM order_nodes WHERE id='sales'").get()?.is_mounted, 1);
+    assert.doesNotThrow(() => legacy.exec("INSERT INTO sample_products VALUES('another','product','ITEM','Factory B')"));
+    assert.throws(() => legacy.exec("INSERT INTO sample_products VALUES('duplicate','product','ITEM','Factory A')"));
+  } finally {
+    legacy.close();
+  }
+});
+
+test("多样品关联按货号和工厂隔离，手动关联保留已有样品并验证整批权限", () => {
+  const productOrg = seedOrg("多样品产品部");
+  const salesOrg = seedOrg("多样品跟单部");
+  const product = seedUser("多样品产品", "member", productOrg);
+  const tracker = seedUser("多样品跟单", "member", salesOrg);
+  const outsider = seedUser("外部跟单", "member", seedOrg("外部组织"));
+  const first = createSample(product, { itemNo: "MULTI-A", factory: "工厂 A" });
+  const otherFactory = createSample(product, { itemNo: "MULTI-A", factory: "工厂 B" });
+  const second = createSample(product, { itemNo: "MULTI-B", factory: "工厂 A" });
+  assert.ok(first.ok && otherFactory.ok && second.ok);
+  const order = createOrderManually(tracker, { customerContractNo: "MULTI-ORDER", itemNo: "MULTI-A", factory: "工厂 A" }, salesOrg);
+  assert.ok(order.ok);
+  assert.deepEqual(
+    orderSampleProgress({ id: order.data.id }).map((sample) => sample.sampleId),
+    [first.data.id],
+  );
+  assert.equal(linkSamplesToOrder(outsider, order.data.id, [second.data.id]).ok, false);
+  assert.equal(linkSamplesToOrder(tracker, order.data.id, [second.data.id, "missing"]).ok, false);
+  assert.equal(orderSampleProgress({ id: order.data.id }).length, 1, "无效批次不得写入部分关联");
+  assert.equal(linkSamplesToOrder(tracker, order.data.id, [second.data.id, second.data.id]).ok, true);
+  syncSampleLinksForOrder(database, order.data.id, "MULTI-A");
+  assert.equal(orderSampleProgress({ id: order.data.id }).length, 2, "重新导入保留人工添加的第二个样品");
+  assert.equal(
+    updateSampleNode(product, second.data.id, "hd_photos", { action: "complete", remark: "https://example.com/hd.jpg" }).ok,
+    true,
+  );
+  const hd = orderSampleProgress({ id: order.data.id })
+    .find((sample) => sample.sampleId === second.data.id)
+    ?.nodes.find((node) => node.code === "hd_photos");
+  assert.equal(hd?.remark, "https://example.com/hd.jpg");
+  assert.equal(hd?.status, "done");
+  assert.equal(updateOrderNode(tracker, order.data.id, "line_inspection", { action: "complete" }).ok, true);
+  assert.equal(
+    actionableSampleNodes(tracker).find((node) => node.sampleId === second.data.id)?.progressPercent,
+    10,
+    "任务进度与首单线验派生后的样品完成率一致",
+  );
+  const missingFactory = createSample(product, { itemNo: "MULTI-A" });
+  assert.ok(missingFactory.ok);
+  assert.equal(orderSampleProgress({ id: order.data.id }).length, 2, "缺工厂样品不得自动串联");
+  assert.equal(actionableSampleNodes(outsider).length, 0);
+});
+
+test("手动新建样品生成 11 个节点，并按货号和工厂关联已有订单", () => {
   const productOrg = seedOrg("新建样品产品部");
   const salesOrg = seedOrg("新建样品销售部");
   const productUser = seedUser("新建样品产品", "member", productOrg);
@@ -334,7 +415,7 @@ test("手动新建样品生成 11 个节点，并按货号关联已有订单", (
   const orderId = seedOrder(salesOrg, tracker.id, "NEW-SAMPLE-ORDER", "工厂 NS", "F-NS");
   database.prepare("UPDATE sales_orders SET item_no='NEW-S' WHERE id=?").run(orderId);
 
-  const created = createSample(productUser, { itemNo: "NEW-S", sampleType: "自主开发", designer: "设计 A" });
+  const created = createSample(productUser, { itemNo: "NEW-S", factory: "工厂 NS", sampleType: "自主开发", designer: "设计 A" });
   assert.equal(created.ok, true, created.ok ? "" : created.message);
   if (!created.ok) return;
   const nodes = database.prepare("SELECT COUNT(*) AS n FROM sample_nodes WHERE sample_id=?").get(created.data.id) as { n: number };
@@ -343,16 +424,21 @@ test("手动新建样品生成 11 个节点，并按货号关联已有订单", (
     { source: string } | undefined;
   assert.ok(link, "新建样品应按货号关联已有订单");
 
-  const duplicate = createSample(productUser, { itemNo: "NEW-S" });
+  const duplicate = createSample(productUser, { itemNo: "NEW-S", factory: "工厂 NS" });
   assert.equal(duplicate.ok, false);
   if (!duplicate.ok) assert.equal(duplicate.code, "ITEM_EXISTS");
 
   const todo = actionableSampleNodes(productUser);
-  assert.equal(todo.length, SAMPLE_NODE_CATALOG.length - 2, "线验与高清图不进样品待办");
-  assert.ok(!todo.some((node) => node.nodeCode === "line_inspection" || node.nodeCode === "hd_photos"));
-  assert.equal(actionableSampleNodes(tracker).length, 0, "销售/跟单没有样品维护权，不应看到样品待办");
+  assert.equal(todo.length, SAMPLE_NODE_CATALOG.length - 1, "仅派生线验不进入样品待办");
+  assert.ok(todo.some((node) => node.nodeCode === "hd_photos"));
+  const trackerNodes = actionableSampleNodes(tracker);
+  assert.equal(trackerNodes.length, todo.length, "跟单可查看关联样品的待办");
+  assert.ok(
+    trackerNodes.every((node) => !node.canEdit),
+    "跟单不能修改产品部样品",
+  );
   assert.equal(updateSampleNode(productUser, created.data.id, "unpack", { action: "complete" }).ok, true);
-  assert.equal(actionableSampleNodes(productUser).length, SAMPLE_NODE_CATALOG.length - 3);
+  assert.equal(actionableSampleNodes(productUser).length, SAMPLE_NODE_CATALOG.length - 2);
   assert.equal(
     updateSampleNode(productUser, created.data.id, "hd_photos", {
       action: "complete",
@@ -384,6 +470,7 @@ test("手动新建订单生成 27 个节点，并按货号关联已有样品", (
   database
     .prepare("INSERT INTO sample_products(id,org_id,item_no,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?)")
     .run(sampleId, productOrg, "NEW-O", productUser.id, stamp, stamp);
+  database.prepare("UPDATE sample_products SET factory='工厂 MO' WHERE id=?").run(sampleId);
 
   const created = createOrderManually(
     tracker,
@@ -393,7 +480,7 @@ test("手动新建订单生成 27 个节点，并按货号关联已有样品", (
   assert.equal(created.ok, true, created.ok ? "" : created.message);
   if (!created.ok) return;
   const nodes = database.prepare("SELECT COUNT(*) AS n FROM order_nodes WHERE order_id=?").get(created.data.id) as { n: number };
-  assert.equal(nodes.n, ORDER_NODE_CATALOG.length + 2, "27 个销售节点 + 2 个产品部挂载位");
+  assert.equal(nodes.n, ORDER_NODE_CATALOG.length, "只生成 27 个销售节点");
   const link = database.prepare("SELECT sample_id FROM sample_order_links WHERE order_id=?").get(created.data.id) as
     { sample_id: string } | undefined;
   assert.equal(link?.sample_id, sampleId);

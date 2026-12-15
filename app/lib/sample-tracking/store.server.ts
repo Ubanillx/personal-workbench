@@ -84,6 +84,7 @@ export type OrderSampleNode = {
 export type OrderSampleProgress = {
   sampleId: string;
   itemNo: string;
+  factory: string;
   sampleOrgName: string;
   nodes: OrderSampleNode[];
   doneCount: number;
@@ -376,7 +377,7 @@ export type SampleCreateInput = {
   requiredSampleDate?: string | null;
 };
 
-/** 产品部手动新建样品：建样品 + 11 个待跟进节点，并按货号补齐已有订单关联 */
+/** 产品部手动新建样品：建样品 + 11 个待跟进节点，并按货号和工厂补齐已有订单关联 */
 export function createSample(user: User, input: SampleCreateInput): SampleResult<{ id: string; itemNo: string }> {
   if (isLeadershipUser(user)) return sampleFail("FORBIDDEN", "领导组只读，不能新建样品", 403);
   const orgId = user.role === "admin" ? (input.orgId ?? "").trim() : (user.orgId ?? "");
@@ -394,8 +395,14 @@ export function createSample(user: User, input: SampleCreateInput): SampleResult
   if (!validDate(input.plannedSampleDate) || !validDate(input.requiredSampleDate)) {
     return sampleFail("VALIDATION_ERROR", "日期格式应为 YYYY-MM-DD", 400);
   }
-  const exists = one<{ id: string }>(db(), "SELECT id FROM sample_products WHERE org_id=? AND item_no=?", orgId, itemNo);
-  if (exists) return sampleFail("ITEM_EXISTS", `货号「${itemNo}」已存在，请直接编辑该样品`, 400);
+  const exists = one<{ id: string }>(
+    db(),
+    "SELECT id FROM sample_products WHERE org_id=? AND item_no=? AND factory=?",
+    orgId,
+    itemNo,
+    (input.factory ?? "").trim(),
+  );
+  if (exists) return sampleFail("ITEM_EXISTS", `货号「${itemNo}」在该工厂的样品已存在，请直接编辑该样品`, 400);
 
   const database = db();
   const id = randomUUID();
@@ -457,33 +464,24 @@ export type ActionableSampleNode = {
   dueDate: string | null;
   overdueDays: number;
   sampleOrgName: string;
+  canEdit: boolean;
+  progressPercent: number;
 };
 
 /**
- * 「任务进展」里的样品跟进待办：只列当前账号能维护的样品（产品部本组织 / admin）的未完成节点。
- * 「是否需要线验」是首单派生值，「高清图」需要填写路径/链接，都不适合直接勾完成，这里排除。
+ * 未完成样品节点；关联订单的跟单也可查看，维护权仍仅限产品部 / admin。
+ * 线验为派生值；高清图通过详情填写链接。
  */
 export function actionableSampleNodes(user: User, limit = 20): ActionableSampleNode[] {
-  if (isLeadershipUser(user)) return [];
   const scope = sampleVisibilityClause(user);
-  const clauses = [
-    scope.clause,
-    "s.org_id IS NOT NULL",
-    "n.status NOT IN ('done','skipped')",
-    "n.node_code NOT IN ('line_inspection','hd_photos')",
-  ];
+  const clauses = [scope.clause, "s.org_id IS NOT NULL", "n.status NOT IN ('done','skipped')", "n.node_code <> 'line_inspection'"];
   const params: unknown[] = [...scope.params];
-  if (user.role !== "admin") {
-    if (!user.orgId) return [];
-    clauses.push("s.org_id=?");
-    params.push(user.orgId);
-  }
   const today = dayjs().format("YYYY-MM-DD");
-  return rows<Record<string, unknown>>(
+  const found = rows<Record<string, unknown>>(
     db(),
     `SELECT s.id AS sampleId, s.item_no AS itemNo, s.sample_type AS sampleType, s.designer AS designer,
             s.factory AS factory, org.name AS sampleOrgName, n.node_code AS nodeCode, n.node_name AS nodeName,
-            n.due_date AS dueDate
+             n.due_date AS dueDate, s.org_id AS orgId
        FROM sample_nodes n
        JOIN sample_products s ON s.id = n.sample_id
        JOIN organizations org ON org.id = s.org_id
@@ -492,7 +490,18 @@ export function actionableSampleNodes(user: User, limit = 20): ActionableSampleN
       LIMIT ?`,
     ...params,
     limit,
-  ).map((row) => {
+  );
+  const sampleIds = [...new Set(found.map((row) => String(row.sampleId)))];
+  const nodeMap = loadNodes(sampleIds);
+  const firstOrders = firstLinkedOrders(sampleIds);
+  const progress = new Map(
+    sampleIds.map((id) => {
+      const nodes = (nodeMap.get(id) ?? []).map((node) => applyLineInspection(node, firstOrders.get(id)));
+      const applicable = nodes.filter((node) => node.status !== "skipped").length;
+      return [id, applicable ? Math.round((nodes.filter((node) => node.status === "done").length * 100) / applicable) : 100];
+    }),
+  );
+  return found.map((row) => {
     const dueDate = row.dueDate === null || row.dueDate === undefined ? null : String(row.dueDate);
     return {
       sampleId: String(row.sampleId),
@@ -505,6 +514,8 @@ export function actionableSampleNodes(user: User, limit = 20): ActionableSampleN
       dueDate,
       overdueDays: dueDate && dueDate < today ? dayjs(today).diff(dayjs(dueDate), "day") : 0,
       sampleOrgName: String(row.sampleOrgName ?? ""),
+      canEdit: canEditSample(user, String(row.orgId)),
+      progressPercent: progress.get(String(row.sampleId)) ?? 0,
     };
   });
 }
@@ -548,6 +559,11 @@ export function sampleLinkCandidates(limit = 500): SampleLinkCandidate[] {
  * 只有订单导入人、订单所属管理者或 admin 可以操作；领导组与销售员只读。
  */
 export function linkSampleToOrder(user: User, orderId: string, sampleId: string): SampleResult<{ itemNo: string }> {
+  return linkSamplesToOrder(user, orderId, [sampleId]);
+}
+
+/** 多选追加关联：不覆盖订单已有货号，也不移除原有样品；批次整体校验后原子写入。 */
+export function linkSamplesToOrder(user: User, orderId: string, sampleIds: string[]): SampleResult<{ itemNo: string }> {
   if (isLeadershipUser(user)) return sampleFail("FORBIDDEN", "领导组只读，不能关联样品", 403);
   const orderScope = orderVisibilityClause(user, "o");
   const order = one<{ orgId: string; createdBy: string; itemNo: string }>(
@@ -561,34 +577,32 @@ export function linkSampleToOrder(user: User, orderId: string, sampleId: string)
   const allowed =
     user.role === "admin" || order.createdBy === user.id || (user.role === "manager" && Boolean(user.orgId) && user.orgId === order.orgId);
   if (!allowed) return sampleFail("FORBIDDEN", "只有订单导入人或管理者可以关联样品", 403);
-  if (order.itemNo.trim()) {
-    return sampleFail("VALIDATION_ERROR", "订单已有货号，样品会按货号自动关联，无需手动添加", 400);
-  }
-
-  const sample = one<{ id: string; itemNo: string }>(
+  const ids = [...new Set(sampleIds.map((id) => id.trim()).filter(Boolean))];
+  if (!ids.length) return sampleFail("VALIDATION_ERROR", "请选择样品", 400);
+  const samples = rows<{ id: string; itemNo: string }>(
     db(),
     `SELECT s.id AS id, s.item_no AS itemNo
        FROM sample_products s JOIN organizations org ON org.id = s.org_id AND org.status='active'
-      WHERE s.id=?`,
-    sampleId,
+       WHERE s.id IN (${ids.map(() => "?").join(",")})`,
+    ...ids,
   );
-  if (!sample) return sampleFail("NOT_FOUND", "未找到该样品", 404);
+  if (samples.length !== ids.length) return sampleFail("NOT_FOUND", "未找到该样品", 404);
 
   const database = db();
   database.exec("SAVEPOINT sample_link_to_order");
   try {
-    run(database, "UPDATE sales_orders SET item_no=?, updated_at=? WHERE id=?", sample.itemNo, now(), orderId);
-    syncSampleLinksForOrder(database, orderId, sample.itemNo);
-    run(database, "DELETE FROM sample_order_links WHERE order_id=? AND source='manual'", orderId);
-    run(
-      database,
-      "INSERT OR IGNORE INTO sample_order_links(sample_id,order_id,source,matched_at) VALUES(?,?,'manual',?)",
-      sample.id,
-      orderId,
-      now(),
-    );
+    const itemNo = order.itemNo.trim() || (samples.length === 1 ? samples[0]!.itemNo : "");
+    run(database, "UPDATE sales_orders SET item_no=?, updated_at=? WHERE id=?", itemNo, now(), orderId);
+    for (const sample of samples)
+      run(
+        database,
+        "INSERT OR IGNORE INTO sample_order_links(sample_id,order_id,source,matched_at) VALUES(?,?,'manual',?)",
+        sample.id,
+        orderId,
+        now(),
+      );
     database.exec("RELEASE sample_link_to_order");
-    return sampleOk({ itemNo: sample.itemNo });
+    return sampleOk({ itemNo });
   } catch (error) {
     database.exec("ROLLBACK TO sample_link_to_order; RELEASE sample_link_to_order");
     throw error;
@@ -803,9 +817,9 @@ export function updateSampleNode(
 
 /** 订单侧直接读样品节点状态：产品部勾选完成即视为该订单的产品步骤完成，不再有二次确认 */
 export function orderSampleProgress(order: { id: string }): OrderSampleProgress[] {
-  const samples = rows<{ sampleId: string; itemNo: string; sampleOrgName: string }>(
+  const samples = rows<{ sampleId: string; itemNo: string; factory: string; sampleOrgName: string }>(
     db(),
-    `SELECT s.id AS sampleId, s.item_no AS itemNo, org.name AS sampleOrgName
+    `SELECT s.id AS sampleId, s.item_no AS itemNo, s.factory, org.name AS sampleOrgName
        FROM sample_order_links l
        JOIN sample_products s ON s.id = l.sample_id
        JOIN organizations org ON org.id = s.org_id
@@ -831,6 +845,7 @@ export function orderSampleProgress(order: { id: string }): OrderSampleProgress[
     return {
       sampleId,
       itemNo: String(sample.itemNo),
+      factory: String(sample.factory),
       sampleOrgName: String(sample.sampleOrgName),
       nodes,
       doneCount: nodes.filter((node) => node.status === "done").length,
@@ -840,11 +855,18 @@ export function orderSampleProgress(order: { id: string }): OrderSampleProgress[
 
 /* ------------------------------------------------------------------ 关联同步 */
 
-/** 订单导入/更新货号后：与同货号样品建立关联；货号清空时移除按货号生成的关联 */
+/** 订单导入/更新后：以货号和非空工厂重建自动关联，保留手动关联。 */
 export function syncSampleLinksForOrder(database: Db, orderId: string, itemNo: string): number {
   run(database, "DELETE FROM sample_order_links WHERE order_id=? AND source='item_no'", orderId);
   if (!itemNo.trim()) return 0;
-  const samples = rows<{ id: string }>(database, "SELECT id FROM sample_products WHERE item_no=?", itemNo.trim());
+  const samples = rows<{ id: string }>(
+    database,
+    `SELECT s.id FROM sample_products s JOIN sales_orders o ON o.id=?
+    JOIN organizations org ON org.id=s.org_id AND org.status='active'
+    WHERE s.item_no=? AND trim(s.factory)<>'' AND trim(s.factory)=trim(o.factory)`,
+    orderId,
+    itemNo.trim(),
+  );
   for (const sample of samples) {
     run(
       database,
@@ -857,11 +879,17 @@ export function syncSampleLinksForOrder(database: Db, orderId: string, itemNo: s
   return samples.length;
 }
 
-/** 样品导入/更新货号后：与同货号订单建立关联 */
+/** 样品导入/更新后：与同货号同工厂订单建立关联。 */
 export function syncOrderLinksForSample(database: Db, sampleId: string, itemNo: string): number {
   run(database, "DELETE FROM sample_order_links WHERE sample_id=? AND source='item_no'", sampleId);
   if (!itemNo.trim()) return 0;
-  const orders = rows<{ id: string }>(database, "SELECT id FROM sales_orders WHERE item_no=?", itemNo.trim());
+  const orders = rows<{ id: string }>(
+    database,
+    `SELECT o.id FROM sales_orders o JOIN sample_products s ON s.id=?
+    WHERE o.item_no=? AND trim(s.factory)<>'' AND trim(o.factory)=trim(s.factory)`,
+    sampleId,
+    itemNo.trim(),
+  );
   for (const order of orders) {
     run(
       database,
