@@ -1,5 +1,5 @@
 import type React from "react";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useFetcher, useLoaderData, useNavigation, useRevalidator, useSearchParams } from "react-router";
 import {
   Alert,
@@ -37,11 +37,13 @@ import {
   TeamOutlined,
 } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
-import { dataTable, paginationBase } from "../components/table-layout";
+import { dataTable } from "../components/table-layout";
 import { useServerTable } from "../components/crud-hooks";
 import { PageHeader } from "../components/page-header";
 import { FormDrawer } from "../components/crud-drawer";
-import { OrderTrackingImportDrawer } from "../components/order-tracking-import-drawer";
+const OrderTrackingImportDrawer = lazy(async () => ({
+  default: (await import("../components/order-tracking-import-drawer")).OrderTrackingImportDrawer,
+}));
 import { fail, ok } from "../lib/http.server";
 import { readPayload } from "../lib/form.server";
 import { listOrganizations } from "../lib/organization.server";
@@ -164,6 +166,21 @@ export async function loader({ request }: { request: Request }) {
   const summaryPage = summary ? ordersPage(user, filters, pagingOf(url.searchParams, 20)) : null;
   const allOrders = summary ? [] : listOrders(user, filters);
   const facets = orderFacetsFor(user, filters);
+  const paging = pagingOf(url.searchParams, 20);
+  const stuck = view === "stuck" ? stuckPage(allOrders, paging) : null;
+  const groups =
+    view === "board"
+      ? groupOrders(allOrders, dim).map(({ key, label, drill, progress, overdue, nodes, orders }) => ({
+          key,
+          label,
+          drill,
+          progress,
+          overdue,
+          nodes,
+          count: orders.length,
+          orders: orders.slice(0, 6).map(({ id, contract, factory, progressPercent }) => ({ id, contract, factory, progressPercent })),
+        }))
+      : [];
   const leadership = isLeadershipUser(user);
   const linkableSamples = detail && !detail.order.itemNo ? sampleLinkCandidates(200) : [];
   const canLinkSample = detail
@@ -182,7 +199,8 @@ export async function loader({ request }: { request: Request }) {
     dim,
     filters,
     orders: summaryPage ? { ...summaryPage, rows: summaryPage.rows.map(toSummaryRow) } : { ...EMPTY_ORDER_PAGE, total: allOrders.length },
-    allOrders,
+    groups,
+    stuck,
     facets,
     detail,
     sampleProgress,
@@ -331,7 +349,6 @@ export default function OrdersPage(): React.ReactElement {
       } else {
         void message.success("已更新，汇总进度同步刷新");
       }
-      revalidator.revalidate();
     } else {
       void message.error(fetcher.data.error?.message ?? "操作失败");
     }
@@ -456,8 +473,7 @@ export default function OrdersPage(): React.ReactElement {
       ) : data.view === "board" ? (
         <Spin spinning={busy}>
           <Board
-            orders={data.allOrders}
-            dim={data.dim}
+            groups={data.groups}
             onOpen={openOrder}
             onDrill={(key, value) =>
               patchMany([
@@ -469,7 +485,7 @@ export default function OrdersPage(): React.ReactElement {
           />
         </Spin>
       ) : (
-        <StuckTable orders={data.allOrders} onOpen={openOrder} showOrg={data.canViewAllOrgs} busy={busy} />
+        data.stuck && <StuckTable page={data.stuck} onOpen={openOrder} showOrg={data.canViewAllOrgs} busy={busy} />
       )}
 
       <Drawer
@@ -506,13 +522,17 @@ export default function OrdersPage(): React.ReactElement {
         )}
       </Drawer>
 
-      <OrderTrackingImportDrawer
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-        isAdmin={me.role === "admin"}
-        organizations={data.organizations}
-        onImported={() => revalidator.revalidate()}
-      />
+      {importOpen && (
+        <Suspense fallback={<Spin />}>
+          <OrderTrackingImportDrawer
+            open={importOpen}
+            onClose={() => setImportOpen(false)}
+            isAdmin={me.role === "admin"}
+            organizations={data.organizations}
+            onImported={() => revalidator.revalidate()}
+          />
+        </Suspense>
+      )}
 
       <ReceiverDrawer
         open={receiverOpen}
@@ -896,45 +916,60 @@ type StuckRow = {
  * 卡点视图：按负责人汇总「逾期未完成」与「前置未完成」的节点。
  * 销售员用这个视图判断哪些同事在订单的哪一步停住了；口径与订单详情一致。
  */
+function stuckPage(orders: OrderRow[], paging: ReturnType<typeof pagingOf>) {
+  const list: StuckRow[] = [];
+  for (const order of orders) {
+    for (const node of order.nodes) {
+      if (!node.isMounted || node.status === "done" || node.status === "skipped") continue;
+      if (!node.overdueDays && !node.blocked) continue;
+      list.push({
+        key: `${order.id}:${node.id}`,
+        orderId: order.id,
+        contract: order.contract,
+        factory: order.factory,
+        orgName: order.orgName,
+        nodeName: node.name,
+        assigneeName: node.assigneeName || "未指派",
+        dueDate: node.dueDate,
+        overdueDays: node.overdueDays,
+        blocked: node.blocked,
+        blockedBy: node.blockedBy.map((item) => item.name).join("、"),
+        trackerName: order.trackerName,
+        salespersonName: order.salespersonName,
+      });
+    }
+  }
+  const rows = list.toSorted(
+    (left, right) => left.assigneeName.localeCompare(right.assigneeName, "zh-CN") || right.overdueDays - left.overdueDays,
+  );
+
+  const people = new Set(rows.map((row) => row.assigneeName)).size;
+  const orderCount = new Set(rows.map((row) => row.orderId)).size;
+  const page = Math.min(paging.page, Math.max(1, Math.ceil(rows.length / paging.size)));
+  return {
+    people,
+    orderCount,
+    page,
+    size: paging.size,
+    total: rows.length,
+    sort: { key: "assigneeName", direction: "asc" as const },
+    rows: rows.slice((page - 1) * paging.size, page * paging.size),
+  };
+}
+
 function StuckTable({
-  orders,
+  page,
   onOpen,
   showOrg,
   busy,
 }: {
-  orders: OrderRow[];
+  page: ReturnType<typeof stuckPage>;
   onOpen: (id: string) => void;
   showOrg: boolean;
   busy: boolean;
 }): React.ReactElement {
-  const rows = useMemo<StuckRow[]>(() => {
-    const list: StuckRow[] = [];
-    for (const order of orders) {
-      for (const node of order.nodes) {
-        if (!node.isMounted || node.status === "done" || node.status === "skipped") continue;
-        if (!node.overdueDays && !node.blocked) continue;
-        list.push({
-          key: `${order.id}:${node.id}`,
-          orderId: order.id,
-          contract: order.contract,
-          factory: order.factory,
-          orgName: order.orgName,
-          nodeName: node.name,
-          assigneeName: node.assigneeName || "未指派",
-          dueDate: node.dueDate,
-          overdueDays: node.overdueDays,
-          blocked: node.blocked,
-          blockedBy: node.blockedBy.map((item) => item.name).join("、"),
-          trackerName: order.trackerName,
-          salespersonName: order.salespersonName,
-        });
-      }
-    }
-    return list.toSorted((a, b) => a.assigneeName.localeCompare(b.assigneeName, "zh-CN") || b.overdueDays - a.overdueDays);
-  }, [orders]);
-
-  const people = new Set(rows.map((row) => row.assigneeName)).size;
-  const orderCount = new Set(rows.map((row) => row.orderId)).size;
+  const { people, orderCount, rows } = page;
+  const paging = useServerTable(page);
 
   const columns = useMemo<TableColumnsType<StuckRow>>(() => {
     const base: TableColumnsType<StuckRow> = [
@@ -993,7 +1028,7 @@ function StuckTable({
       <Flex vertical gap="small">
         <Flex gap="small" wrap align="center">
           <Typography.Text type="secondary">卡点口径：未完成且已过截止日，或前置节点未完成（「不适用」不计）。</Typography.Text>
-          <Tag color="error">{rows.length} 个卡点</Tag>
+          <Tag color="error">{page.total} 个卡点</Tag>
           <Tag>{people} 位同事</Tag>
           <Tag>{orderCount} 张订单</Tag>
         </Flex>
@@ -1004,7 +1039,8 @@ function StuckTable({
             size="small"
             dataSource={rows}
             loading={busy}
-            pagination={{ ...paginationBase, defaultPageSize: 20 }}
+            pagination={paging.pagination}
+            onChange={paging.onTableChange}
           />
         ) : (
           <Empty description="暂无逾期或等待前置的节点。" />
@@ -1073,18 +1109,15 @@ function groupOrders(orders: OrderRow[], dim: Dimension): Group[] {
 }
 
 function Board({
-  orders,
-  dim,
+  groups,
   onOpen,
   onDrill,
 }: {
-  orders: OrderRow[];
-  dim: Dimension;
+  groups: Awaited<ReturnType<typeof loader>>["groups"];
   onOpen: (id: string) => void;
   onDrill: (key: string, value: string) => void;
 }): React.ReactElement {
-  const groups = useMemo(() => groupOrders(orders, dim), [orders, dim]);
-  if (!orders.length)
+  if (!groups.length)
     return (
       <Card>
         <Empty description="没有可展示的订单" />
@@ -1111,7 +1144,7 @@ function Board({
           <Flex vertical gap={6}>
             <Flex justify="space-between" align="center">
               <Typography.Text type="secondary">
-                {group.orders.length} 单 · {group.nodes} 个节点
+                {group.count} 单 · {group.nodes} 个节点
               </Typography.Text>
               {group.overdue ? <Tag color="error">滞后 {group.overdue}</Tag> : <Tag color="green">无滞后</Tag>}
             </Flex>
@@ -1128,7 +1161,7 @@ function Board({
                   </Typography.Text>
                 </Flex>
               ))}
-              {group.orders.length > 6 ? <Typography.Text type="secondary">等 {group.orders.length} 单</Typography.Text> : null}
+              {group.count > 6 ? <Typography.Text type="secondary">等 {group.count} 单</Typography.Text> : null}
             </Flex>
           </Flex>
         </Card>

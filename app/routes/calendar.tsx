@@ -10,7 +10,7 @@ import { listOrganizations, taskAssigneeCandidates } from "../lib/organization.s
 import { orderCalendarEvents } from "../lib/order-tracking/store.server";
 import { createTask, updateTask } from "../lib/task-service.server";
 import { canManageTasks, visible } from "../lib/tasks.server";
-import { listTodos } from "../lib/todos.server";
+import { calendarTodos } from "../lib/todos.server";
 import { requireUserOrRedirect } from "../lib/ui.server";
 import { useCrudFeedback } from "../components/crud-hooks";
 import { PageHeader } from "../components/page-header";
@@ -97,7 +97,7 @@ export async function loader({ request }: { request: Request }) {
       priority: task.priority,
     });
   }
-  for (const todo of listTodos(user) as unknown as CalendarTodo[]) {
+  for (const todo of calendarTodos(user, from, to) as unknown as CalendarTodo[]) {
     if (!todo.todoDate || todo.todoDate < from || todo.todoDate > to) continue;
     events.push({
       date: todo.todoDate,

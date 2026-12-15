@@ -1,5 +1,6 @@
 import type React from "react";
-import { useState } from "react";
+import { routeModules } from "./route-modules.client";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, useLoaderData, useLocation, useNavigation, useNavigate } from "react-router";
 import {
   App as AntdApp,
@@ -242,13 +243,30 @@ function AuthenticatedShell({
   const [mobile, setMobile] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
 
-  const items: MenuProps["items"] = NAV.filter((item) => item.roles.includes(user.role) && MIGRATED_PATHS.has(item.to)).map((item) => ({
-    key: item.to,
-    icon: item.icon,
-    label: item.label,
-  }));
-
-  const selected = NAV.find((item) => item.to === location.pathname)?.to ?? location.pathname;
+  const navigation = useNavigation();
+  const target = navigation.location?.pathname;
+  const pending = target && target !== location.pathname ? target : null;
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancel = () => {
+    if (timer.current) clearTimeout(timer.current);
+  };
+  useEffect(() => cancel, []);
+  const items = useMemo<NonNullable<MenuProps["items"]>>(
+    () =>
+      NAV.filter((item) => item.roles.includes(user.role) && MIGRATED_PATHS.has(item.to)).map((item) => ({
+        key: item.to,
+        icon: item.icon,
+        label: item.label,
+        onMouseEnter: () => {
+          cancel();
+          const load = routeModules[item.to];
+          if (load && item.to !== location.pathname) timer.current = setTimeout(() => void load().catch(() => undefined), 150);
+        },
+        onMouseLeave: cancel,
+      })),
+    [user.role, location.pathname],
+  );
+  const selected = pending ?? location.pathname;
 
   return (
     <AntdLayout className="app-shell">
@@ -276,7 +294,8 @@ function AuthenticatedShell({
           items={items}
           selectedKeys={[selected]}
           onClick={({ key }) => {
-            navigate(key);
+            cancel();
+            if (key !== location.pathname || location.search || pending) navigate(key);
             if (mobile) setCollapsed(true);
           }}
           className="app-menu"
@@ -325,7 +344,16 @@ function AuthenticatedShell({
             </form>
           </Space>
         </AntdLayout.Header>
-        <AntdLayout.Content className="app-content">
+        <AntdLayout.Content className="app-content" aria-busy={Boolean(pending)}>
+          {pending && (
+            <div key={pending} className="route-placeholder" role="status" aria-label="正在加载页面">
+              <span />
+              <span />
+              <span />
+              <span />
+              <span />
+            </div>
+          )}
           <Outlet />
         </AntdLayout.Content>
       </AntdLayout>

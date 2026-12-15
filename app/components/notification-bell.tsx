@@ -138,7 +138,6 @@ export function NotificationBell({ initial }: { initial: Notification[] }): Reac
     source.addEventListener("notification", onNotification);
     source.addEventListener("ready", () => void sync.sync());
     source.addEventListener("resync", () => void sync.sync());
-    source.onopen = () => void sync.sync();
     return () => {
       sync.dispose();
       syncRef.current = null;

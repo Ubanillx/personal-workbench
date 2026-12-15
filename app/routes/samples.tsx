@@ -29,7 +29,9 @@ import dayjs, { type Dayjs } from "dayjs";
 import { dataTable } from "../components/table-layout";
 import { PageHeader } from "../components/page-header";
 import { FormDrawer } from "../components/crud-drawer";
-import { SampleTrackingImportDrawer } from "../components/sample-tracking-import-drawer";
+import { lazy, Suspense } from "react";
+import { pagingOf } from "../lib/paging";
+import { useServerTable } from "../components/crud-hooks";
 import { fail, ok } from "../lib/http.server";
 import { readPayload } from "../lib/form.server";
 import { listOrganizations } from "../lib/organization.server";
@@ -38,7 +40,7 @@ import {
   createSample,
   deleteSample,
   getSample,
-  listSamples,
+  samplesPage,
   updateSampleNode,
   type SampleFilters,
   type SampleNodeRow,
@@ -47,6 +49,10 @@ import {
 import { requireUserOrRedirect } from "../lib/ui.server";
 
 type SampleDetailData = NonNullable<ReturnType<typeof getSample>>;
+type SampleSummary = ReturnType<typeof samplesPage>["rows"][number];
+const SampleTrackingImportDrawer = lazy(async () => ({
+  default: (await import("../components/sample-tracking-import-drawer")).SampleTrackingImportDrawer,
+}));
 
 const EVENT_LABEL: Record<string, string> = {
   complete: "完成",
@@ -72,7 +78,7 @@ export async function loader({ request }: { request: Request }) {
     ...(url.searchParams.get("orgId") ? { orgId: url.searchParams.get("orgId")! } : {}),
   };
   const sampleId = url.searchParams.get("sample");
-  const samples = listSamples(user, filters);
+  const samples = samplesPage(user, filters, pagingOf(url.searchParams, 20));
   const detail = sampleId ? getSample(user, sampleId) : null;
   const leadership = isLeadershipUser(user);
   const canDeleteSample = detail
@@ -167,9 +173,11 @@ export default function SamplesPage(): React.ReactElement {
 
   const sampleId = params.get("sample");
   const detail = data.detail;
+  const paging = useServerTable(data.samples);
 
   const patch = (key: string, value: string | null): void => {
     const next = new URLSearchParams(params);
+    if (key !== "sample") next.delete("page");
     if (value) next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true });
@@ -187,7 +195,6 @@ export default function SamplesPage(): React.ReactElement {
       } else {
         void message.success("节点已更新");
       }
-      revalidator.revalidate();
     } else {
       void message.error(fetcher.data.error?.message ?? "操作失败");
     }
@@ -227,7 +234,7 @@ export default function SamplesPage(): React.ReactElement {
     ...(data.filters.orgId ? { orgId: data.filters.orgId } : {}),
   }).toString()}`;
 
-  const columns: TableColumnsType<SampleRow> = [
+  const columns: TableColumnsType<SampleSummary> = [
     {
       title: "货号",
       dataIndex: "itemNo",
@@ -262,7 +269,7 @@ export default function SamplesPage(): React.ReactElement {
       key: "progress",
       width: 160,
       render: (_value, row) => {
-        const applicable = row.nodes.filter((node) => node.status !== "skipped").length;
+        const applicable = row.applicable;
         const percent = applicable ? Math.round((row.doneNodeCount * 100) / applicable) : 100;
         return (
           <Flex align="center" gap={8}>
@@ -287,7 +294,7 @@ export default function SamplesPage(): React.ReactElement {
     },
   ];
 
-  const table = dataTable<SampleRow>({ columns });
+  const table = dataTable<SampleSummary>({ columns });
 
   return (
     <Flex vertical gap="large" className="page-stack">
@@ -301,7 +308,7 @@ export default function SamplesPage(): React.ReactElement {
             <Button icon={<ReloadOutlined />} onClick={() => revalidator.revalidate()} loading={revalidator.state !== "idle"}>
               刷新
             </Button>
-            <Button icon={<DownloadOutlined />} onClick={() => (window.location.href = exportUrl)} disabled={data.samples.length === 0}>
+            <Button icon={<DownloadOutlined />} onClick={() => (window.location.href = exportUrl)} disabled={data.samples.total === 0}>
               导出
             </Button>
             {data.leadership ? null : (
@@ -342,12 +349,13 @@ export default function SamplesPage(): React.ReactElement {
       </Card>
 
       <Spin spinning={busy}>
-        <Table<SampleRow>
+        <Table<SampleSummary>
           {...table}
           rowKey="id"
           size="middle"
-          dataSource={data.samples}
-          pagination={{ pageSize: 20, showSizeChanger: true, showTotal: (total) => `共 ${total} 个样品` }}
+          dataSource={data.samples.rows}
+          pagination={{ ...paging.pagination, showTotal: (total) => `共 ${total} 个样品` }}
+          onChange={paging.onTableChange}
           locale={{ emptyText: <Empty description="还没有样品：产品部可导入《样品跟进流程》" /> }}
           onRow={(row) => ({ onClick: () => patch("sample", row.id) })}
         />
@@ -379,13 +387,17 @@ export default function SamplesPage(): React.ReactElement {
         )}
       </Drawer>
 
-      <SampleTrackingImportDrawer
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-        isAdmin={data.me.role === "admin"}
-        organizations={data.organizations}
-        onImported={() => revalidator.revalidate()}
-      />
+      {importOpen && (
+        <Suspense fallback={<Spin />}>
+          <SampleTrackingImportDrawer
+            open={importOpen}
+            onClose={() => setImportOpen(false)}
+            isAdmin={data.me.role === "admin"}
+            organizations={data.organizations}
+            onImported={() => revalidator.revalidate()}
+          />
+        </Suspense>
+      )}
 
       <FormDrawer<CreateSampleValues>
         open={createOpen}

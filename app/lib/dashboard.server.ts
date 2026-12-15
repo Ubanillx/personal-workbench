@@ -1,10 +1,10 @@
 import type { TaskPriority, TaskStatus } from "../../shared/types/domain";
-import { db, type User } from "./db.server";
+import { db, one, rows, type User } from "./db.server";
 import { listFiles } from "./files.server";
-import { listNotes } from "./notes.server";
+import { listNotes, noteWhere } from "./notes.server";
 import { countUnreadNotifications } from "./notifications.server";
-import { notifyOverdueTasks, visible } from "./tasks.server";
-import { listTodos } from "./todos.server";
+import { notifyOverdueTasks, visible, TASK_SOURCE, taskWhere } from "./tasks.server";
+import { listTodos, todoWhere } from "./todos.server";
 
 /**
  * 概览页顶部的「数据范围」文案：管理员看的是合并视图，其他人看的是本组织
@@ -181,6 +181,76 @@ function toBoardFile(row: Record<string, unknown>): BoardFile {
  * 新增的两处查询（未读通知、重要文件）也各自带着自己的边界：通知按收件人，
  * 文件复用 `files.server.listFiles()`（同 `recordClauses(user)`）且只给管理员 / 组织管理者取。
  */
+export function dashboardOverview(user: User) {
+  const database = db();
+  notifyOverdueTasks(database);
+  const today = todayString();
+  const task = taskWhere(user, { includeArchived: false });
+  const todo = todoWhere(user, {});
+  const note = noteWhere(user, {});
+  const taskSource = `${TASK_SOURCE} ${task.where}`;
+  const fields = `SELECT t.id,t.title,t.status,t.priority,t.progress,t.due_date AS dueDate,u.name AS ownerName,o.name AS orgName`;
+  const counts = rows<{ status: string; total: number; overdue: number }>(
+    database,
+    `SELECT t.status,COUNT(*) AS total, COUNT(CASE WHEN t.due_date<? AND t.status<>'completed' THEN 1 END) AS overdue ${taskSource} GROUP BY t.status`,
+    today,
+    ...task.params,
+  );
+  const total = counts.reduce((sum, row) => sum + row.total, 0);
+  const byStatus = new Map(counts.map((row) => [row.status, row.total]));
+  const completed = byStatus.get("completed") ?? 0;
+  const tasks = rows(
+    database,
+    `${fields} ${taskSource} AND t.updated_at IS NOT NULL ORDER BY t.updated_at DESC, t.id LIMIT ?`,
+    ...task.params,
+    BOARD_LIST_SIZE,
+  ).map(toBoardTask);
+  const attention = rows(
+    database,
+    `${fields} ${taskSource} AND t.status<>'completed' AND t.due_date<=? ORDER BY t.due_date, t.updated_at DESC LIMIT ?`,
+    ...task.params,
+    dateAfterDays(DUE_SOON_DAYS),
+    BOARD_LIST_SIZE,
+  );
+  const todoSource = `FROM todos ${todo.where} AND is_completed=0`;
+  const pending = one<{ due: number; overdue: number }>(
+    database,
+    `SELECT COUNT(CASE WHEN todo_date=? THEN 1 END) AS due, COUNT(CASE WHEN todo_date<? THEN 1 END) AS overdue ${todoSource}`,
+    today,
+    today,
+    ...todo.params,
+  );
+  const todos = rows(
+    database,
+    `SELECT id, content, todo_date AS todoDate, is_completed AS isCompleted ${todoSource} ORDER BY COALESCE(todo_date,'9999-12-31'), created_at DESC LIMIT ?`,
+    ...todo.params,
+    BOARD_LIST_SIZE,
+  );
+  const notes = rows(
+    database,
+    `SELECT id,content,is_pinned AS isPinned,updated_at AS updatedAt FROM notes ${note.where} ORDER BY is_pinned DESC, updated_at DESC LIMIT ?`,
+    ...note.params,
+    BOARD_LIST_SIZE,
+  );
+  const board = dashboardBoard(user, { tasks: attention, todos, notes });
+  board.stats.overdueTasks = counts.reduce((sum, row) => sum + row.overdue, 0);
+  board.stats.pendingReview = byStatus.get("pending_review") ?? 0;
+  board.stats.todayTodos = pending?.due ?? 0;
+  board.stats.overdueTodos = pending?.overdue ?? 0;
+  for (const item of board.statusCounts) item.count = byStatus.get(item.status) ?? 0;
+  board.completionRate = total ? Math.round((completed * 100) / total) : 0;
+  return {
+    user: { name: user.name },
+    board,
+    tasks,
+    stats: {
+      tasks: total,
+      activeTasks: total - completed,
+      notes: one<{ total: number }>(database, `SELECT COUNT(*) AS total FROM notes ${note.where}`, ...note.params)?.total ?? 0,
+    },
+  };
+}
+
 export function dashboardBoard(user: User, base: { tasks: unknown[]; todos: unknown[]; notes: unknown[] }): DashboardBoard {
   const today = todayString();
   const dueSoon = dateAfterDays(DUE_SOON_DAYS);
@@ -218,7 +288,7 @@ export function dashboardBoard(user: User, base: { tasks: unknown[]; todos: unkn
    * 重要文件是**组织公共数据**（D-54）：组织内所有人（含普通成员）都看得到，
    * 只有删除限组织管理者与管理员 —— 概览展板只读，因此这里不再按角色收窄。
    */
-  const recentFiles = listFiles(user, "", "", null).slice(0, BOARD_LIST_SIZE).map(toBoardFile);
+  const recentFiles = listFiles(user, "", "", null, BOARD_LIST_SIZE).map(toBoardFile);
   const completed = tasks.filter((task) => task.status === "completed").length;
 
   return {

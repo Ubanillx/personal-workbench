@@ -111,6 +111,7 @@ export function buildDimensionBoard(
   states: Record<string, PersonalTaskState>,
   dimension: string,
   today: string,
+  dimensions = listTaskDimensions(user),
 ): DimensionBoardGroup[] {
   const windowEnd = dayjs(today).add(7, "day").format("YYYY-MM-DD");
   const inOrderWindow = (task: TaskView): boolean => {
@@ -119,12 +120,19 @@ export function buildDimensionBoard(
     if (task.status === "completed") return task.dueDate >= today && task.dueDate <= windowEnd;
     return task.dueDate <= windowEnd;
   };
-  const groups: DimensionBoardGroup[] = listTaskDimensions(user).map((item) => ({
+  const groups: DimensionBoardGroup[] = dimensions.map((item) => ({
     id: item.id,
     name: item.name,
     ruleKey: item.ruleKey ?? null,
-    tasks: tasks.filter((task) => states[task.id]?.dimensionIds.includes(item.id)).filter((task) => !item.ruleKey || inOrderWindow(task)),
+    tasks: [],
   }));
+  const byDimension = new Map(groups.map((group) => [group.id, group]));
+  for (const task of tasks) {
+    for (const dimensionId of states[task.id]?.dimensionIds ?? []) {
+      const group = byDimension.get(dimensionId);
+      if (group && (!group.ruleKey || inOrderWindow(task))) group.tasks.push(task);
+    }
+  }
   groups.push({
     id: "unclassified",
     name: "未分类",

@@ -44,7 +44,7 @@ export type NoteFilters = {
 /**
  * 筛选条件 → WHERE。`listNotes()`（`/api/notes` 要的全量）与 `notesPage()`（页面的一页）共用这一份。
  */
-function noteWhere(user: User, filters: NoteFilters): { where: string; params: string[] } {
+export function noteWhere(user: User, filters: NoteFilters): { where: string; params: string[] } {
   const { clauses, params } = personalClauses(user);
   // 管理员的组织筛选器（D-28）。非管理员带上别人的组织也只会得到空列表，不会越权。
   if (filters.orgFilter) {

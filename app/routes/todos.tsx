@@ -205,13 +205,15 @@ export default function TodosRoute(): React.ReactElement {
   const status = list.get("status", "all");
   const dateFilter = list.get("date", "all");
   const orgFilter = list.get("org");
-  const [draftKeyword, setDraftKeyword] = useState(keyword);
   // URL 是筛选条件的唯一来源：浏览器前进/后退时输入框跟着回到一致状态
-  useEffect(() => setDraftKeyword(keyword), [keyword]);
 
   const today = data.today;
   // 关键词 / 完成状态 / 计划日期都在服务端过滤（原来这里是浏览器 filter，服务端分页后会被切页吃掉）
-  const rows = data.items.rows;
+  const pending = navigation.json;
+  const rows =
+    pending && typeof pending === "object" && "intent" in pending && pending.intent === "toggle"
+      ? data.items.rows.map((row) => (row.id === pending.id ? { ...row, isCompleted: Boolean(pending.isCompleted) } : row))
+      : data.items.rows;
   const paging = useServerTable<TodoRow>(data.items);
   /**
    * 勾选只作用于**当前这一页**（见 /tasks 的同名处理）：列表参数一变就清空，
@@ -379,9 +381,9 @@ export default function TodosRoute(): React.ReactElement {
               allowClear
               placeholder="搜索待办内容"
               style={{ width: 260 }}
-              value={draftKeyword}
+              key={keyword}
+              defaultValue={keyword}
               loading={busy}
-              onChange={(event) => setDraftKeyword(event.target.value)}
               onSearch={(value) => list.patch({ q: value.trim() })}
             />
             <Segmented

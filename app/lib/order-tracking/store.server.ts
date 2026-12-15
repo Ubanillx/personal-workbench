@@ -920,7 +920,22 @@ const MILESTONE_LABELS: Record<string, string> = {
 
 /** 订单交付节点 + 有时效的销售节点截止日；范围与日历当前 42 天一致 */
 export function orderCalendarEvents(user: User, from: string, to: string): OrderCalendarEvent[] {
-  const orders = listOrders(user);
+  const scope = orderScope(user);
+  const found = rows<Record<string, unknown>>(
+    db(),
+    `SELECT ${ORDER_COLUMNS} ${ORDER_LIST_FROM} WHERE (${scope.clause}) AND (
+       o.factory_contract_due BETWEEN ? AND ? OR o.customer_contract_etd BETWEEN ? AND ? OR
+       o.id IN (SELECT order_id FROM order_nodes WHERE is_mounted=1 AND department='sales' AND status<>'skipped' AND due_date BETWEEN ? AND ?)
+     ) ${ORDER_LIST_ORDER}`,
+    ...scope.params,
+    from,
+    to,
+    from,
+    to,
+    from,
+    to,
+  );
+  const orders = attachNodes(mapOrderRows(found, user));
   const events: OrderCalendarEvent[] = [];
   for (const order of orders) {
     const label = `${order.contract}${order.factory ? ` · ${order.factory}` : ""}`;

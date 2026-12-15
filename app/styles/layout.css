@@ -78,6 +78,7 @@ body {
 }
 
 .app-content {
+  position: relative;
   padding: 20px 24px 32px;
   min-width: 0;
   min-height: 0;
@@ -236,6 +237,31 @@ body {
   align-items: center;
 }
 /* 全局路由加载条：导航开始后在页面最顶部轻量提示，完成/取消后淡出 */
+.route-placeholder {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  padding: 24px;
+  background: #fcfcfd;
+  opacity: 0;
+  animation: route-placeholder-in 100ms ease-out 200ms forwards;
+}
+.route-placeholder span {
+  display: block;
+  height: 36px;
+  margin-bottom: 16px;
+  border-radius: 6px;
+  background: #f0f2f5;
+}
+.route-placeholder span:first-child {
+  width: 30%;
+  margin-bottom: 32px;
+}
+@keyframes route-placeholder-in {
+  to {
+    opacity: 1;
+  }
+}
 .route-progress {
   position: fixed;
   top: 0;

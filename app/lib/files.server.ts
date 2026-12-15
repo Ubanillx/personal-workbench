@@ -84,10 +84,18 @@ function fileWhere(user: User, filters: FileFilters): { where: string; params: s
   return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", params };
 }
 
-export function listFiles(user: User, search: string, category: string, orgFilter?: string | null): Record<string, unknown>[] {
+export function listFiles(
+  user: User,
+  search: string,
+  category: string,
+  orgFilter?: string | null,
+  limit?: number,
+): Record<string, unknown>[] {
   const { where, params } = fileWhere(user, { search, category, orgFilter });
   // ⚠️ `FILE_SELECT` 的 `owned` 占位符在最前，所以当前用户 id 必须打头
-  return rows(db(), `${FILE_SELECT} ${where} ORDER BY COALESCE(last_used_at,updated_at) DESC`, user.id, ...params).map(toFileView);
+  return rows(db(), `${FILE_SELECT} ${where} ORDER BY COALESCE(last_used_at,updated_at) DESC LIMIT ?`, user.id, ...params, limit ?? -1).map(
+    toFileView,
+  );
 }
 
 /**

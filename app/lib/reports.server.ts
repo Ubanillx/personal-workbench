@@ -66,7 +66,7 @@ const SELECT_REPORT = `SELECT r.id,r.owner_id AS ownerId,u.name AS ownerName,r.p
 const SELECT_REPORT_FILE = `SELECT id,report_id AS reportId,version,original_name AS originalName,stored_name AS storedName,size_bytes AS sizeBytes,ext,mime_type AS mimeType,uploaded_by AS uploadedBy,uploaded_at AS uploadedAt FROM report_files`;
 
 /** 旧实现的字段别名与 undefined/null 行为逐字保留 */
-function toReportView(row: Record<string, unknown>): ReportView {
+function toReportView(row: Record<string, unknown>, files = listReportFiles(String(row.id))): ReportView {
   return {
     id: String(row.id),
     ownerId: String(row.ownerId),
@@ -84,7 +84,7 @@ function toReportView(row: Record<string, unknown>): ReportView {
     submittedAt: String(row.submittedAt),
     reviewedAt: row.reviewedAt == null ? null : String(row.reviewedAt),
     returnedAt: row.returnedAt == null ? null : String(row.returnedAt),
-    files: listReportFiles(String(row.id)),
+    files,
   };
 }
 
@@ -173,7 +173,7 @@ function reportWhere(user: User, filters: ReportFilters): { where: string; param
 /** 周报列表：页面 loader 与 GET /api/reports 共用 */
 export function listReportsFor(user: User): ReportView[] {
   const { where, params } = reportWhere(user, {});
-  return rows(db(), `${SELECT_REPORT} ${where} ORDER BY r.updated_at DESC`, ...params).map(toReportView);
+  return rows(db(), `${SELECT_REPORT} ${where} ORDER BY r.updated_at DESC`, ...params).map((row) => toReportView(row));
 }
 
 /** 周报的排序白名单：列 key 与 `/reports` 列的 `key` 对应（`{dir}` 由方向替换，见 `orderOf`） */
@@ -189,7 +189,7 @@ export const DEFAULT_REPORT_SORT: SortSpec = { key: "updatedAt", direction: "des
 /** 周报列表的一页（服务端筛选 + 排序 + 分页） */
 export function reportsPage(user: User, filters: ReportFilters, paging: Paging, sort: SortSpec): Paged<ReportView> {
   const { where, params } = reportWhere(user, filters);
-  return pageOf<ReportView>({
+  const page = pageOf<ReportView>({
     database: db(),
     select: SELECT_REPORT,
     source: REPORT_SOURCE,
@@ -198,8 +198,17 @@ export function reportsPage(user: User, filters: ReportFilters, paging: Paging, 
     paging,
     sort,
     order: orderOf({ sortable: REPORT_SORTABLE, sort, tieBreak: "r.id", id: "r.id" }),
-    map: toReportView,
+    map: (row) => toReportView(row, []),
   });
+  if (!page.rows.length) return page;
+  const reports = new Map(page.rows.map((report) => [report.id, report]));
+  const files = rows<ReportFile>(
+    db(),
+    `${SELECT_REPORT_FILE} WHERE report_id IN (${page.rows.map(() => "?").join(",")}) ORDER BY report_id, version`,
+    ...reports.keys(),
+  );
+  for (const file of files) reports.get(file.reportId)?.files.push(file);
+  return page;
 }
 
 /** 取周报及其所属组织：跨组织判定必须先拿到 `org_id`（§14.2） */
