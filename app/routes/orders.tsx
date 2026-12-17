@@ -1,6 +1,16 @@
 import type React from "react";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { useFetcher, useLoaderData, useNavigation, useRevalidator, useSearchParams } from "react-router";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useFetcher,
+  useLoaderData,
+  useNavigate,
+  useNavigation,
+  useOutletContext,
+  useRevalidator,
+  useSearchParams,
+  type ShouldRevalidateFunctionArgs,
+} from "react-router";
+import type { OrderDetailData } from "./order-detail";
 import {
   Alert,
   App as AntdApp,
@@ -15,6 +25,7 @@ import {
   Flex,
   Form,
   Input,
+  Pagination,
   Progress,
   Segmented,
   Select,
@@ -38,7 +49,7 @@ import {
 } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
 import { dataTable } from "../components/table-layout";
-import { useServerTable } from "../components/crud-hooks";
+import { useServerTable, useTablePaging } from "../components/crud-hooks";
 import { PageHeader } from "../components/page-header";
 import { FormDrawer } from "../components/crud-drawer";
 import { OrderSamplesCard } from "../components/order-samples-card";
@@ -56,7 +67,6 @@ import { listOrgReceivers } from "../lib/order-tracking/receivers.server";
 import { orderCollaborationSettingsView } from "../lib/order-tracking/settings.server";
 import {
   deleteOrder,
-  getOrder,
   listOrders,
   orderFacetsFor,
   ordersPage,
@@ -72,13 +82,7 @@ import {
 } from "../lib/order-tracking/store.server";
 import type { Paged } from "../lib/paging";
 import { pagingOf } from "../lib/paging";
-import {
-  linkSamplesToOrder,
-  orderSampleProgress,
-  sampleLinkCandidates,
-  type OrderSampleProgress,
-  type SampleLinkCandidate,
-} from "../lib/sample-tracking/store.server";
+import { linkSamplesToOrder, type OrderSampleProgress, type SampleLinkCandidate } from "../lib/sample-tracking/store.server";
 import { requireUserOrRedirect } from "../lib/ui.server";
 
 type View = "summary" | "board" | "stuck";
@@ -158,10 +162,7 @@ export async function loader({ request }: { request: Request }) {
     ...(url.searchParams.get("orgId") ? { orgId: url.searchParams.get("orgId")! } : {}),
     ...(url.searchParams.get("month") ? { month: url.searchParams.get("month")! } : {}),
   };
-  const detailId = url.searchParams.get("order");
-  // 详情只查这一单；摘要列表只查当前页（默认 20 条），看板/卡点才需要全量
-  const detail = detailId ? getOrder(user, detailId) : null;
-  const sampleProgress = detail ? orderSampleProgress({ id: detail.order.id }) : [];
+
   const organizations = user.role === "admin" ? listOrganizations(user).filter((item) => item.status === "active") : [];
   const summary = view === "summary";
   const summaryPage = summary ? ordersPage(user, filters, pagingOf(url.searchParams, 20)) : null;
@@ -183,14 +184,7 @@ export async function loader({ request }: { request: Request }) {
         }))
       : [];
   const leadership = isLeadershipUser(user);
-  const canLinkSample = detail
-    ? !leadership &&
-      (user.role === "admin" ||
-        detail.order.createdBy === user.id ||
-        (user.role === "manager" && Boolean(user.orgId) && user.orgId === detail.order.orgId))
-    : false;
-  const canDeleteOrder = canLinkSample;
-  const linkableSamples = canLinkSample ? sampleLinkCandidates() : [];
+
   const collaboration = orderCollaborationSettingsView();
   const canManageReceivers =
     collaboration.receiverMode && user.role === "manager" && Boolean(user.orgId) && organizationKind(user.orgId) === "department";
@@ -203,11 +197,7 @@ export async function loader({ request }: { request: Request }) {
     groups,
     stuck,
     facets,
-    detail,
-    sampleProgress,
-    linkableSamples,
-    canLinkSample,
-    canDeleteOrder,
+
     organizations: organizations.map((item) => ({ id: item.id, name: item.name })),
     leadership,
     canViewAllOrgs: user.role === "admin" || leadership,
@@ -301,11 +291,37 @@ function monthOf(value: string | null): string {
 
 /* ------------------------------------------------------------------ 页面 */
 
+const FILTER_KEYS = ["q", "customer", "factory", "salespersonId", "trackerId", "orgId", "month"] as const;
+
+function listSearch(params: URLSearchParams): string {
+  const query = new URLSearchParams(params);
+  query.delete("order");
+  return query.toString();
+}
+
+// 仅切换详情时沿用列表。表单提交、主动刷新和筛选仍按路由默认规则校验。
+export function shouldRevalidate({ currentUrl, nextUrl, formMethod, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs): boolean {
+  if (
+    !formMethod &&
+    currentUrl.pathname === nextUrl.pathname &&
+    currentUrl.searchParams.get("order") !== nextUrl.searchParams.get("order") &&
+    listSearch(currentUrl.searchParams) === listSearch(nextUrl.searchParams)
+  )
+    return false;
+  return defaultShouldRevalidate;
+}
+
 export default function OrdersPage(): React.ReactElement {
   const data = useLoaderData<typeof loader>();
+  const detailData = useOutletContext<OrderDetailData>();
   const navigation = useNavigation();
-  const busy = navigation.state !== "idle";
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
+  const query = listSearch(params);
+  const pending =
+    navigation.state === "loading" && navigation.location.pathname === "/orders" ? new URLSearchParams(navigation.location.search) : null;
+  const switchingDetail = pending && listSearch(pending) === query && pending.get("order") !== params.get("order");
+  const busy = navigation.state !== "idle" && !switchingDetail;
   const revalidator = useRevalidator();
   const fetcher = useFetcher<OrderActionData>();
   const { message } = AntdApp.useApp();
@@ -315,11 +331,10 @@ export default function OrdersPage(): React.ReactElement {
   const [createForm] = Form.useForm<CreateOrderValues>();
   const handledAction = useRef<OrderActionData | null>(null);
 
-  const orderId = params.get("order");
-  const detail = data.detail;
+  const orderId = (switchingDetail ? pending : params).get("order");
+  const detail = detailData.detail?.order.id === orderId ? detailData.detail : null;
   const me = data.me;
 
-  const FILTER_KEYS = ["q", "customer", "factory", "salespersonId", "trackerId", "orgId", "month"] as const;
   const patchMany = (entries: Array<[string, string | null]>): void => {
     const next = new URLSearchParams(params);
     for (const [key, value] of entries) {
@@ -331,8 +346,33 @@ export default function OrdersPage(): React.ReactElement {
     setParams(next, { replace: true });
   };
   const patch = (key: string, value: string | null): void => patchMany([[key, value]]);
-  const openOrder = (id: string): void => patch("order", id);
-  const closeOrder = (): void => patch("order", null);
+  const openOrder = useCallback(
+    (id: string | null): void => {
+      const next = new URLSearchParams(query);
+      if (id) next.set("order", id);
+      void navigate({ search: next.toString() }, { replace: true, preventScrollReset: true });
+    },
+    [navigate, query],
+  );
+  const closeOrder = (): void => openOrder(null);
+  const updateList = useCallback(
+    (changes: Record<string, string | null>): void => {
+      const next = new URLSearchParams(query);
+      for (const [key, value] of Object.entries(changes)) {
+        if (value === null) next.delete(key);
+        else next.set(key, value);
+      }
+      void navigate({ search: next.toString() }, { replace: true });
+    },
+    [navigate, query],
+  );
+  const summaryPaging = useTablePaging(data.orders, updateList);
+  const drill = useCallback(
+    (key: string, value: string) => {
+      updateList({ [key]: value, view: "summary", from: "board", page: null });
+    },
+    [updateList],
+  );
   const hasFilters = FILTER_KEYS.some((key) => Boolean(params.get(key)));
   const fromBoard = params.get("from") === "board";
   const clearFilters = (): void =>
@@ -472,20 +512,10 @@ export default function OrdersPage(): React.ReactElement {
       />
 
       {data.view === "summary" ? (
-        <SummaryTable orders={data.orders} onOpen={openOrder} showOrg={data.canViewAllOrgs} busy={busy} />
+        <SummaryTable orders={data.orders} paging={summaryPaging} onOpen={openOrder} showOrg={data.canViewAllOrgs} busy={busy} />
       ) : data.view === "board" ? (
         <Spin spinning={busy}>
-          <Board
-            groups={data.groups}
-            onOpen={openOrder}
-            onDrill={(key, value) =>
-              patchMany([
-                [key, value],
-                ["view", "summary"],
-                ["from", "board"],
-              ])
-            }
-          />
+          <Board key={JSON.stringify([data.dim, data.filters])} groups={data.groups} onOpen={openOrder} onDrill={drill} />
         </Spin>
       ) : (
         data.stuck && <StuckTable page={data.stuck} onOpen={openOrder} showOrg={data.canViewAllOrgs} busy={busy} />
@@ -507,14 +537,14 @@ export default function OrdersPage(): React.ReactElement {
             me={me}
             busy={fetcher.state !== "idle"}
             onSubmit={submitNode}
-            sampleProgress={data.sampleProgress}
-            linkableSamples={data.linkableSamples}
-            canLinkSample={data.canLinkSample}
-            canDeleteOrder={data.canDeleteOrder}
+            sampleProgress={detailData.sampleProgress}
+            linkableSamples={detailData.linkableSamples}
+            canLinkSample={detailData.canLinkSample}
+            canDeleteOrder={detailData.canDeleteOrder}
             onSubmitSampleLink={submitSampleLink}
             onDeleteOrder={submitDeleteOrder}
           />
-        ) : busy ? (
+        ) : switchingDetail ? (
           <Flex justify="center" align="center" style={{ minHeight: 240 }}>
             <Spin size="large" description="正在加载订单详情…">
               <div style={{ width: 200, height: 96 }} />
@@ -749,18 +779,19 @@ function OrderFilterBar({
 
 /* ------------------------------------------------------------------ 汇总表 */
 
-function SummaryTable({
+const SummaryTable = memo(function SummaryTable({
   orders,
+  paging,
   onOpen,
   showOrg,
   busy,
 }: {
   orders: Paged<OrderSummaryRow>;
+  paging: ReturnType<typeof useTablePaging<OrderSummaryRow>>;
   onOpen: (id: string) => void;
   showOrg: boolean;
   busy: boolean;
 }): React.ReactElement {
-  const paging = useServerTable(orders);
   const columns = useMemo<TableColumnsType<OrderSummaryRow>>(() => {
     const base: TableColumnsType<OrderSummaryRow> = [
       {
@@ -895,7 +926,7 @@ function SummaryTable({
       )}
     </Card>
   );
-}
+});
 
 /* ------------------------------------------------------------------ 卡点 */
 
@@ -1111,7 +1142,7 @@ function groupOrders(orders: OrderRow[], dim: Dimension): Group[] {
   return [...map.values()].toSorted((a, b) => a.label.localeCompare(b.label, "zh-Hans-CN"));
 }
 
-function Board({
+const Board = memo(function Board({
   groups,
   onOpen,
   onDrill,
@@ -1120,6 +1151,11 @@ function Board({
   onOpen: (id: string) => void;
   onDrill: (key: string, value: string) => void;
 }): React.ReactElement {
+  const [requestedPage, setPage] = useState(1);
+  const boardStart = useRef<HTMLDivElement>(null);
+  const pageSize = 24;
+  const page = Math.min(requestedPage, Math.max(1, Math.ceil(groups.length / pageSize)));
+  const visibleGroups = groups.slice((page - 1) * pageSize, page * pageSize);
   if (!groups.length)
     return (
       <Card>
@@ -1127,51 +1163,66 @@ function Board({
       </Card>
     );
   return (
-    <Flex wrap gap="middle" align="stretch">
-      {groups.map((group) => (
-        <Card
-          key={group.key}
-          size="small"
-          style={{ width: 320 }}
-          title={
-            <Flex justify="space-between" align="center">
-              <Typography.Text strong>{group.label}</Typography.Text>
-              {group.drill ? (
-                <Tooltip title="切到汇总表，只看这一组的订单">
-                  <Typography.Link onClick={() => onDrill(group.drill!.key, group.drill!.value)}>查看明细</Typography.Link>
-                </Tooltip>
-              ) : null}
+    <Flex vertical gap="middle">
+      <Flex ref={boardStart} tabIndex={-1} wrap gap="middle" align="stretch">
+        {visibleGroups.map((group) => (
+          <Card
+            key={group.key}
+            size="small"
+            style={{ width: 320 }}
+            title={
+              <Flex justify="space-between" align="center">
+                <Typography.Text strong>{group.label}</Typography.Text>
+                {group.drill ? (
+                  <Tooltip title="切到汇总表，只看这一组的订单">
+                    <Typography.Link onClick={() => onDrill(group.drill!.key, group.drill!.value)}>查看明细</Typography.Link>
+                  </Tooltip>
+                ) : null}
+              </Flex>
+            }
+          >
+            <Flex vertical gap={6}>
+              <Flex justify="space-between" align="center">
+                <Typography.Text type="secondary">
+                  {group.count} 单 · {group.nodes} 个节点
+                </Typography.Text>
+                {group.overdue ? <Tag color="error">滞后 {group.overdue}</Tag> : <Tag color="green">无滞后</Tag>}
+              </Flex>
+              <Progress percent={group.progress} size="small" />
+              <Flex vertical gap={4} style={{ marginTop: 4 }}>
+                {group.orders.slice(0, 6).map((order) => (
+                  <Flex key={order.id} justify="space-between" align="center" gap="small">
+                    <Typography.Link onClick={() => onOpen(order.id)} ellipsis>
+                      {order.contract}
+                      {order.factory ? ` · ${order.factory}` : ""}
+                    </Typography.Link>
+                    <Typography.Text type={order.progressPercent === 100 ? "success" : "secondary"} style={{ whiteSpace: "nowrap" }}>
+                      {order.progressPercent}%
+                    </Typography.Text>
+                  </Flex>
+                ))}
+                {group.count > 6 ? <Typography.Text type="secondary">等 {group.count} 单</Typography.Text> : null}
+              </Flex>
             </Flex>
-          }
-        >
-          <Flex vertical gap={6}>
-            <Flex justify="space-between" align="center">
-              <Typography.Text type="secondary">
-                {group.count} 单 · {group.nodes} 个节点
-              </Typography.Text>
-              {group.overdue ? <Tag color="error">滞后 {group.overdue}</Tag> : <Tag color="green">无滞后</Tag>}
-            </Flex>
-            <Progress percent={group.progress} size="small" />
-            <Flex vertical gap={4} style={{ marginTop: 4 }}>
-              {group.orders.slice(0, 6).map((order) => (
-                <Flex key={order.id} justify="space-between" align="center" gap="small">
-                  <Typography.Link onClick={() => onOpen(order.id)} ellipsis>
-                    {order.contract}
-                    {order.factory ? ` · ${order.factory}` : ""}
-                  </Typography.Link>
-                  <Typography.Text type={order.progressPercent === 100 ? "success" : "secondary"} style={{ whiteSpace: "nowrap" }}>
-                    {order.progressPercent}%
-                  </Typography.Text>
-                </Flex>
-              ))}
-              {group.count > 6 ? <Typography.Text type="secondary">等 {group.count} 单</Typography.Text> : null}
-            </Flex>
-          </Flex>
-        </Card>
-      ))}
+          </Card>
+        ))}
+      </Flex>
+      <Pagination
+        current={page}
+        pageSize={pageSize}
+        total={groups.length}
+        onChange={(nextPage) => {
+          setPage(nextPage);
+          boardStart.current?.focus({ preventScroll: true });
+          boardStart.current?.scrollIntoView({ block: "start" });
+        }}
+        showSizeChanger={false}
+        hideOnSinglePage
+        showTotal={(total) => `共 ${total} 个分组`}
+      />
     </Flex>
   );
-}
+});
 
 /* ------------------------------------------------------------------ 详情 */
 

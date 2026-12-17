@@ -1,6 +1,6 @@
 import type React from "react";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { useActionData, useLoaderData, useNavigation, useRevalidator, useSearchParams, useSubmit } from "react-router";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useActionData, useLoaderData, useNavigation, useNavigate, useRevalidator, useSearchParams, useSubmit } from "react-router";
 import {
   Alert,
   App as AntdApp,
@@ -54,7 +54,7 @@ import { useCrudFeedback, useListParams, useServerTable } from "../components/cr
 import { FormDrawer } from "../components/crud-drawer";
 import { SelectionAlert, TableToolbar } from "../components/crud-toolbar";
 import { PageHeader } from "../components/page-header";
-import { dataTable } from "../components/table-layout";
+import { dataTable, SELECTION_COLUMN_WIDTH } from "../components/table-layout";
 import { actionableOrderNodes, orderProgressPage } from "../lib/order-tracking/store.server";
 import { actionableSampleNodes, samplesPage } from "../lib/sample-tracking/store.server";
 const WecomImportDrawer = lazy(async () => ({ default: (await import("../components/wecom-import-drawer")).WecomImportDrawer }));
@@ -66,7 +66,14 @@ import { SampleProgressOverview } from "../components/sample-progress-overview";
 const OrderTrackingImportDrawer = lazy(async () => ({
   default: (await import("../components/order-tracking-import-drawer")).OrderTrackingImportDrawer,
 }));
-import { TaskDimensionManager, PersonalTaskControls } from "../components/task-dimensions";
+import {
+  TaskDimensionManager,
+  PersonalTaskControls,
+  TaskHandled,
+  TaskDimensionEditor,
+  TaskDimensionTags,
+  type DimensionTarget,
+} from "../components/task-dimensions";
 import {
   buildDimensionBoard,
   createTaskWithDimensions,
@@ -481,11 +488,12 @@ export default function TasksRoute(): React.ReactElement {
   const submit = useSubmit();
   const { modal, message } = AntdApp.useApp();
   const list = useListParams();
-  const [createForm] = Form.useForm<TaskFormValues>();
+
   const [editForm] = Form.useForm<TaskFormValues>();
   const [reassignForm] = Form.useForm<ReassignFormValues>();
   const [createOpen, setCreateOpen] = useState(false);
   const [dimensionsOpen, setDimensionsOpen] = useState(false);
+  const [dimensionTarget, setDimensionTarget] = useState<DimensionTarget | null>(null);
   // 编辑 / 改派对象直接存整行数据（与 notes / todos / files 一致）：抽屉能立刻打开并回填，
   // 不必等详情抽屉那条 loader 往返；也避免「详情 + 表单」两个同侧抽屉同时挂在 DOM 上互相压层级。
   // 编辑与改派互斥（同一时刻只有一个非空），抽屉本身也拆成两个，职责单一。
@@ -508,9 +516,7 @@ export default function TasksRoute(): React.ReactElement {
     );
   const [orderTrackingOpen, setOrderTrackingOpen] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
-  // 维度看板拖拽：draggingTaskId 标记正在拖的任务，dropTargetId 给目标卡片加高亮
-  const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
-  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+
   const { error } = useCrudFeedback(actionData, () => {
     setCreateOpen(false);
     setEditingTask(null);
@@ -522,13 +528,12 @@ export default function TasksRoute(): React.ReactElement {
   const canManage = data.canManage;
   const isAdmin = me.role === "admin";
   const busy = navigation.state !== "idle" || revalidator.state !== "idle";
-  const today = data.today;
 
   const keyword = list.get("q");
 
   // 搜索、筛选、排序、分页都在服务端：这里只渲染 loader 给的那一页，**不再在浏览器里过滤或排序**
   const rows = data.tasks.rows;
-  const paging = useServerTable<TaskRow>(data.tasks);
+
   /**
    * 勾选只作用于**当前这一页**：分页之后客户端手里没有别的页的行，跨页勾选会让
    * 「批量归档选中的 3 个任务」这类动作失去判断依据（哪些已归档、哪些还在当前视图里）。
@@ -553,25 +558,20 @@ export default function TasksRoute(): React.ReactElement {
   ]
     .map((key) => list.get(key))
     .join("|");
-  useEffect(() => setSelectedKeys([]), [listSignature]);
+  useEffect(() => setSelectedKeys((current) => (current.length ? [] : current)), [listSignature]);
   const selectedRows = useMemo(() => rows.filter((task) => selectedKeys.includes(task.id)), [rows, selectedKeys]);
   const archivedSelection = selectedRows.length > 0 && selectedRows.every((task) => Boolean(task.archivedAt));
   const activeSelection = selectedRows.filter((task) => !task.archivedAt);
 
-  const post = (payload: Record<string, unknown>): void => {
-    submit(payload as Parameters<typeof submit>[0], { method: "post", encType: "application/json" });
-  };
-  const openDetail = (task: TaskRow): void => list.patch({ task: task.id });
+  const post = useCallback(
+    (payload: Record<string, unknown>): void => {
+      submit(payload as Parameters<typeof submit>[0], { method: "post", encType: "application/json" });
+    },
+    [submit],
+  );
+
   const closeDetail = (): void => list.patch({ task: null });
-  /**
-   * 拖到另一张维度卡 = 移动到该维度：服务端会清空本人其它维度只保留目标。
-   * 已经只属于这一格时不发请求，避免同卡内误拖产生无意义写入。
-   */
-  const moveTaskToDimension = (taskId: string, dimensionId: string): void => {
-    const state = data.personal[taskId];
-    if (state?.dimensionIds.length === 1 && state.dimensionIds[0] === dimensionId) return;
-    post({ intent: "move-dimension", taskId, dimensionId });
-  };
+
   /**
    * 打开企微导入抽屉前先收起别的右侧抽屉（详情 / 编辑 / 改派）：
    * 同一时刻只挂一个右侧浮层，层级才可预期（见 CODE_STYLE §10.7 第 2 条）。
@@ -614,107 +614,19 @@ export default function TasksRoute(): React.ReactElement {
     }
     return options;
   }, [data.organizations, editingTask]);
-  /** 新建时的负责人候选：管理员按所选组织过滤（负责人必须属于任务所在组织） */
-  const createOrgId = (Form.useWatch("orgId", createForm) as string | undefined) ?? "";
-  const createAssigneePool = isAdmin
-    ? data.members.filter((member) => member.role === "admin" || member.orgId === createOrgId)
-    : data.members;
+
   const selectedTask = data.selected;
   const dimensionOptions = data.dimensions.map((item) => ({ value: item.id, label: item.name }));
   // 维度配色按列表顺序分配，「未分类」固定灰色；卡片标题与任务行内的维度标签共用同一份
   const dimensionToneById = useMemo(() => dimensionTones(data.dimensions.map((item) => item.id)), [data.dimensions]);
-  // 看板里同一合同多工厂的订单任务按合同号归组、组内按工厂分行；单工厂与手动任务平铺
-  const boardSections = data.board.map((group) => {
-    const orderGroups = new Map<string, TaskRow[]>();
-    const manualTasks: TaskRow[] = [];
-    for (const task of group.tasks as TaskRow[]) {
-      if (!task.orderKey) {
-        manualTasks.push(task);
-        continue;
-      }
-      const contract = task.orderKey.includes("|") ? task.orderKey.slice(0, task.orderKey.lastIndexOf("|")) : task.orderKey;
-      const bucket = orderGroups.get(contract);
-      if (bucket) bucket.push(task);
-      else orderGroups.set(contract, [task]);
-    }
-    const grouped: Array<{ contract: string; tasks: TaskRow[] }> = [];
-    for (const [contract, tasks] of orderGroups) {
-      if (tasks.length > 1) grouped.push({ contract, tasks });
-      else manualTasks.push(...tasks);
-    }
-    return { group, orderGroups: grouped, manualTasks };
-  });
-  const renderBoardTask = (task: TaskRow, label?: string): React.ReactElement => {
-    // 订单节点卡补一行「客户交期 / 工厂交期」（来自任务说明），一眼看到交期
-    const orderDates = orderDatesFromDescription(task.description);
-    const dateLine = task.orderKey
-      ? [
-          orderDates.customerDue ? `客户交期 ${orderDates.customerDue}` : "",
-          orderDates.factoryDue ? `工厂交期 ${orderDates.factoryDue}` : "",
-        ]
-          .filter(Boolean)
-          .join(" · ")
-      : "";
-    return (
-      <div
-        className={`task-board-item${draggingTaskId === task.id ? " is-dragging" : ""}`}
-        key={task.id}
-        draggable={data.dimensions.length > 0}
-        onDragStart={(event) => {
-          event.dataTransfer.effectAllowed = "move";
-          event.dataTransfer.setData(TASK_DRAG_TYPE, task.id);
-          setDraggingTaskId(task.id);
-        }}
-        onDragEnd={() => {
-          setDraggingTaskId(null);
-          setDropTargetId(null);
-        }}
-      >
-        <Flex align="flex-start" justify="space-between" gap="small">
-          <Button color="primary" variant="link" className="task-board-title" onClick={() => openDetail(task)}>
-            {label ?? task.title}
-          </Button>
-          <IconActionButton
-            label={
-              task.ownerId === me.id && !task.archivedAt && !["completed", "pending_review"].includes(task.status) ? "汇报进度" : "查看详情"
-            }
-            icon={
-              task.ownerId === me.id && !task.archivedAt && !["completed", "pending_review"].includes(task.status) ? (
-                <RiseOutlined />
-              ) : (
-                <EyeOutlined />
-              )
-            }
-            onClick={() => openDetail(task)}
-            disabled={busy}
-          />
-        </Flex>
-        <div className="task-board-controls">{personalControls(task)}</div>
-        <Space wrap size={8}>
-          <Tag color={PRIORITY_COLOR[task.priority] ?? "default"} variant="filled">
-            {task.priority}
-          </Tag>
-          <TaskStatusTag status={task.status} />
-          <Typography.Text type="secondary" className="task-board-meta">
-            进度 {task.progress}% · {task.ownerName ?? "未分配"}
-            {task.dueDate ? ` · ${task.dueDate}` : ""}
-          </Typography.Text>
-        </Space>
-        {dateLine ? (
-          <Typography.Text type="secondary" className="task-board-meta">
-            {dateLine}
-          </Typography.Text>
-        ) : null}
-      </div>
-    );
-  };
-  const personalControls = (task: TaskRow, mode: "all" | "summary" | "dimension" | "handled" | "tags" = "all"): React.ReactElement => (
+
+  const personalControls = (task: TaskRow): React.ReactElement => (
     <PersonalTaskControls
-      taskId={task.id}
-      title={task.title}
-      state={data.personal[task.id] ?? { dimensionIds: [], handled: false }}
+      task={task}
+      state={data.personal[task.id]}
       dimensions={data.dimensions}
-      mode={mode}
+      tones={dimensionToneById}
+      onEdit={setDimensionTarget}
     />
   );
   // 改派的负责人候选：管理员按「任务所属组织」过滤（负责人必须属于任务所在组织）。
@@ -724,267 +636,6 @@ export default function TasksRoute(): React.ReactElement {
 
   const openEdit = (task: TaskRow): void => setEditingTask(task);
   const openReassign = (task: TaskRow): void => setReassigningTask(task);
-  /**
-   * 「所属组织」列只对管理员渲染（D-28 的合并视图要能看出每行属于哪个组织）。
-   * 列头用与新建/编辑表单**逐字相同**的「所属组织」：同一个字段在列表与表单里只有一个说法（D-47）。
-   */
-  const orgColumn: NonNullable<TableProps<TaskRow>["columns"]> = [
-    {
-      title: "所属组织",
-      dataIndex: "orgName",
-      key: "orgName",
-      width: 140,
-      render: (_value, task) =>
-        task.orgName ? <Tag color="blue">{task.orgName}</Tag> : <Typography.Text type="secondary">—</Typography.Text>,
-    },
-  ];
-
-  const columns: TableProps<TaskRow>["columns"] = [
-    {
-      title: "任务",
-      dataIndex: "title",
-      key: "title",
-      // 表头排序交给服务端（客户端比较器只能排当前这一页）：`sorter: true` 只负责画箭头，
-      // 箭头状态与「点了排序」都由 useServerTable 受控（唯一真相是 URL 上的 ?sort=）
-      sorter: true,
-      sortOrder: paging.sortOrderOf("title"),
-      render: (_value, task) => (
-        // 这一列是表格里的「主内容列」：不写 width，吃掉剩余宽度（定宽布局会按比例分给它）。
-        // 标题单行省略、说明两行省略，两者都带悬停全文——否则一条长说明会把整行撑高、把右边的列挤歪。
-        <Space orientation="vertical" size={4} style={{ width: "100%" }}>
-          <Flex align="center" gap={6} wrap style={{ width: "100%" }}>
-            {personalControls(task, "handled")}
-            <Tooltip title={task.title.length > 20 ? task.title : ""}>
-              <Button color="primary" variant="link" className="link-button task-title-link" onClick={() => openDetail(task)}>
-                {task.title}
-              </Button>
-            </Tooltip>
-            <Tag color={PRIORITY_COLOR[task.priority] ?? "default"} variant="filled">
-              {task.priority}
-            </Tag>
-            {task.isPrivate ? (
-              <Tag color="purple" variant="filled">
-                私密
-              </Tag>
-            ) : null}
-            {isOverdue(task, today) ? (
-              <Tag color="red" variant="filled">
-                已逾期
-              </Tag>
-            ) : null}
-            {task.archivedAt ? <Tag variant="filled">已归档</Tag> : null}
-            {personalControls(task, "tags")}
-          </Flex>
-          {task.description ? (
-            // 说明是「副行」：单行省略 + 悬停全文（antd v6 的 `Text` 不再支持 rows，多行省略要用 Paragraph）
-            <Typography.Text
-              type="secondary"
-              ellipsis={{ tooltip: task.description.length > 40 ? task.description : "" }}
-              style={{ display: "block", maxWidth: "100%" }}
-            >
-              {task.description}
-            </Typography.Text>
-          ) : null}
-        </Space>
-      ),
-    },
-    {
-      title: "状态",
-      dataIndex: "status",
-      key: "status",
-      width: 110,
-      render: (_value, task) => <TaskStatusTag status={task.status} />,
-    },
-    {
-      title: "负责人",
-      dataIndex: "ownerName",
-      key: "ownerName",
-      width: 140,
-      render: (_value, task) => task.ownerName ?? <Typography.Text type="secondary">未分配</Typography.Text>,
-    },
-    {
-      title: "进度",
-      dataIndex: "progress",
-      key: "progress",
-      width: 180,
-      sorter: true,
-      sortOrder: paging.sortOrderOf("progress"),
-      render: (_value, task) => <Progress percent={task.progress} size="small" />,
-    },
-    {
-      title: "截止日期",
-      dataIndex: "dueDate",
-      key: "dueDate",
-      width: 130,
-      sorter: true,
-      sortOrder: paging.sortOrderOf("dueDate"),
-      render: (_value, task) =>
-        task.dueDate ? (
-          <Typography.Text {...(isOverdue(task, today) ? { type: "danger" as const } : {})}>{task.dueDate}</Typography.Text>
-        ) : (
-          <Typography.Text type="secondary">未设置</Typography.Text>
-        ),
-    },
-    {
-      // 「更新时间范围」筛选器与默认排序真正作用的就是这一列（loader 里按 updated_at 过滤 + ORDER BY updated_at DESC）。
-      // 以前列表只有「截止日期」列，筛选项落在用户看不见的字段上 —— 补上这一列，筛选字段与显示字段才对得上。
-      title: "最近更新",
-      dataIndex: "updatedAt",
-      key: "updatedAt",
-      width: 160,
-      sorter: true,
-      sortOrder: paging.sortOrderOf("updatedAt"),
-      render: (_value, task) => (
-        <Typography.Text type="secondary" title={dayjs(task.updatedAt).format("YYYY-MM-DD HH:mm")}>
-          {dayjs(task.updatedAt).format("MM-DD HH:mm")}
-        </Typography.Text>
-      ),
-    },
-    ...(isAdmin ? orgColumn : []),
-    {
-      title: "操作",
-      key: "actions",
-      // 图标动作按钮每个约 36px（`size="small"` + `variant="text"`），最多 8 个；
-      // 普通成员只有「设置维度 + 详情」两个。
-      width: canManage ? 320 : 120,
-      align: "right",
-      ellipsis: false,
-      render: (_value, task) => {
-        const isOwner = task.ownerId === me.id;
-        // 验收权 = 发布任务的组织管理者，管理员只作应急兜底，且负责人不能自验收（D-58）：判据与服务端共用 `canReviewTask`，
-        // 不满足就**整块不渲染**——执行者不该看到一屏点不动的按钮，更不该有「自己验收自己」的入口
-        const canReview = canReviewTask(me, task);
-        const canReport = isOwner && !task.archivedAt && task.status !== "completed" && task.status !== "pending_review";
-        const actions: RowAction[] = [
-          {
-            key: "dimension",
-            label: "设置维度",
-            render: personalControls(task, "dimension"),
-          },
-          {
-            key: "detail",
-            label: canReport ? "汇报进度" : "详情",
-            icon: canReport ? <RiseOutlined /> : <EyeOutlined />,
-            onClick: () => openDetail(task),
-          },
-        ];
-        // 编辑权：管理角色，或任务发布人本人（普通成员只能改自己创建的任务；改派仍限管理角色）
-        if (canEditTask(me, task)) {
-          actions.push({
-            key: "edit",
-            label: "编辑",
-            icon: <EditOutlined />,
-            disabled: Boolean(task.archivedAt),
-            // 只开表单抽屉，不顺手把详情挂到 URL：编辑/改派是独立动作，不该顺带弹一次任务详情
-            onClick: () => openEdit(task),
-          });
-        }
-        if (canManage) {
-          actions.push({
-            key: "reassign",
-            label: "改派",
-            icon: <UserSwitchOutlined />,
-            disabled: Boolean(task.archivedAt),
-            onClick: () => openReassign(task),
-          });
-          if (canSendReminder(task, me.id, today)) {
-            actions.push({
-              key: "remind",
-              label: "手动提醒",
-              icon: <BellOutlined />,
-              onClick: () =>
-                confirmAction(modal, {
-                  title: "发送逾期提醒？",
-                  content: `将向负责人发送一条关于「${task.title}」的站内提醒，可重复发送。`,
-                  okText: "发送提醒",
-                  onOk: () => post({ intent: "remind", taskId: task.id }),
-                }),
-            });
-          }
-        }
-        if (canReview && task.status === "pending_review") {
-          actions.push({
-            key: "approve",
-            label: "通过验收",
-            icon: <CheckOutlined />,
-            tone: "primary",
-            onClick: () =>
-              confirmAction(modal, {
-                title: "确认通过验收？",
-                content: "通过后任务状态变为「已完成」，进度锁定为 100%。",
-                okText: "通过验收",
-                onOk: () => post({ intent: "approve", taskId: task.id }),
-              }),
-          });
-          actions.push({
-            key: "return",
-            label: "退回修改",
-            icon: <RollbackOutlined />,
-            onClick: () => {
-              let reason = RETURN_NOTE_DEFAULT;
-              modal.confirm({
-                title: "退回修改",
-                content: (
-                  <Input.TextArea
-                    rows={3}
-                    defaultValue={RETURN_NOTE_DEFAULT}
-                    maxLength={200}
-                    onChange={(event) => (reason = event.target.value)}
-                  />
-                ),
-                okText: "退回修改",
-                cancelText: "取消",
-                onOk: () => post({ intent: "return", taskId: task.id, note: reason }),
-              });
-            },
-          });
-        }
-        if (canManage && !task.archivedAt) {
-          actions.push({
-            key: "archive",
-            label: "归档任务",
-            icon: <InboxOutlined />,
-            onClick: () =>
-              confirmAction(modal, {
-                title: "归档该任务？",
-                content: "归档后任务从列表隐藏，可打开「显示归档」开关查看并恢复。",
-                okText: "归档",
-                onOk: () => post({ intent: "archive", taskId: task.id }),
-              }),
-          });
-        }
-        if (canManage && task.archivedAt) {
-          actions.push({
-            key: "restore",
-            label: "恢复任务",
-            icon: <UndoOutlined />,
-            onClick: () => post({ intent: "restore", taskId: task.id }),
-          });
-          actions.push({
-            key: "delete",
-            label: "彻底删除",
-            icon: <DeleteOutlined />,
-            tone: "danger",
-            onClick: () =>
-              confirmDanger(modal, {
-                title: `彻底删除「${task.title}」？`,
-                content: "删除后连同评论与进度记录一并移除，无法恢复。",
-                okText: "彻底删除",
-                onOk: () => post({ intent: "delete", taskId: task.id }),
-              }),
-          });
-        }
-        return <RowActions actions={actions} disabled={busy} />;
-      },
-    },
-  ];
-
-  /**
-   * 表格排版方案（自动省略 + 定宽排版）：`dataTable` 会补 `ellipsis` 并按列宽算出 `scroll.x`。
-   * 用 `useMemo` 固定引用——`Table` 会因为每次都是新数组而重算列宽。
-   */
-  // oxlint-disable-next-line react/preserve-manual-memoization -- columns 只在渲染期读取，dataTable 内部复制列对象，不会回头修改
-  const table = useMemo(() => dataTable<TaskRow>({ columns, selectable: canManage }), [columns, canManage]);
 
   return (
     <Flex vertical gap="middle" className="page-stack">
@@ -1268,115 +919,24 @@ export default function TasksRoute(): React.ReactElement {
 
           {data.checklist ? (
             data.board.length ? (
-              <div className="task-board">
-                {boardSections.map(({ group, orderGroups, manualTasks }) => {
-                  const tone = dimensionToneById[group.id];
-                  const droppable = group.id !== "unclassified";
-                  return (
-                    <Card
-                      key={group.id}
-                      variant="outlined"
-                      className={`task-board-card${dropTargetId === group.id ? " is-drop-target" : ""}`}
-                      styles={{ body: { padding: 0, display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } }}
-                      // 拖到维度卡 = 移动；「未分类」不是真实维度，不作为落点
-                      onDragOver={(event) => {
-                        if (!droppable || !draggingTaskId) return;
-                        event.preventDefault();
-                        event.dataTransfer.dropEffect = "move";
-                        if (dropTargetId !== group.id) setDropTargetId(group.id);
-                      }}
-                      onDragLeave={(event) => {
-                        if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) setDropTargetId(null);
-                      }}
-                      onDrop={(event) => {
-                        event.preventDefault();
-                        const taskId = event.dataTransfer.getData(TASK_DRAG_TYPE) || draggingTaskId;
-                        setDraggingTaskId(null);
-                        setDropTargetId(null);
-                        if (droppable && taskId) moveTaskToDimension(taskId, group.id);
-                      }}
-                    >
-                      <div className="task-board-head">
-                        <span className="task-board-dimension" style={tone ?? {}}>
-                          {group.name}
-                        </span>
-                        <span className="task-board-count">{group.total}</span>
-                      </div>
-                      <div className="task-board-body">
-                        {orderGroups.length || manualTasks.length ? (
-                          <>
-                            {orderGroups.map(({ contract, tasks }) => (
-                              <div className="task-board-contract-group" key={contract}>
-                                <div className="task-board-contract-head">
-                                  <span className="task-board-contract-name">{contract}</span>
-                                  <span className="task-board-count">{tasks.length}</span>
-                                </div>
-                                <div className="task-board-contract-items">
-                                  {tasks.map((task) => renderBoardTask(task, `${contract} ${task.orderFactory ?? ""}`.trim()))}
-                                </div>
-                              </div>
-                            ))}
-                            {manualTasks.map((task) => renderBoardTask(task))}
-                            {group.total > group.tasks.length ? (
-                              <Button
-                                type="link"
-                                size="small"
-                                disabled={busy}
-                                onClick={() => list.patch({ [`show-${group.id}`]: String(group.tasks.length + 30) })}
-                              >
-                                加载更多（剩余 {group.total - group.tasks.length}）
-                              </Button>
-                            ) : null}
-                          </>
-                        ) : (
-                          <div className="task-board-empty">
-                            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有任务" />
-                          </div>
-                        )}
-                      </div>
-                    </Card>
-                  );
-                })}
-              </div>
+              <TaskBoard data={data} busy={busy} onEdit={setDimensionTarget} post={post} dimensionToneById={dimensionToneById} />
             ) : (
               <Card variant="outlined">
                 <Empty description="没有符合条件的任务" />
               </Card>
             )
           ) : (
-            <Table<TaskRow>
-              {...table}
-              rowKey="id"
-              size="middle"
-              dataSource={rows}
-              loading={busy}
-              {...(canManage
-                ? {
-                    rowSelection: {
-                      selectedRowKeys: selectedKeys,
-                      onChange: (keys: React.Key[]) => setSelectedKeys(keys),
-                    },
-                  }
-                : {})}
-              pagination={paging.pagination}
-              onChange={paging.onTableChange}
-              locale={{
-                emptyText: (
-                  <Empty
-                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description={
-                      <Space orientation="vertical" size={2}>
-                        <Typography.Text strong>{filtered ? "没有符合条件的任务" : "暂无任务"}</Typography.Text>
-                        <Typography.Text type="secondary">
-                          {filtered ? "调整筛选条件，或重置后查看全部任务。" : "点击右上角「新建任务」派发第一条任务。"}
-                        </Typography.Text>
-                      </Space>
-                    }
-                  >
-                    {filtered ? <Button onClick={() => list.reset()}>重置筛选</Button> : null}
-                  </Empty>
-                ),
-              }}
+            <TaskTable
+              data={data}
+              busy={busy}
+              filtered={filtered}
+              selectedKeys={selectedKeys}
+              setSelectedKeys={setSelectedKeys}
+              openEdit={setEditingTask}
+              openReassign={setReassigningTask}
+              setDimensionTarget={setDimensionTarget}
+              post={post}
+              dimensionToneById={dimensionToneById}
             />
           )}
         </Flex>
@@ -1399,83 +959,17 @@ export default function TasksRoute(): React.ReactElement {
         />
       ) : null}
       <TaskDimensionManager open={dimensionsOpen} onClose={() => setDimensionsOpen(false)} dimensions={data.dimensions} />
+      {dimensionTarget && (
+        <TaskDimensionEditor
+          key={dimensionTarget.id}
+          task={dimensionTarget}
+          dimensions={data.dimensions}
+          state={data.personal[dimensionTarget.id]}
+          onClose={() => setDimensionTarget(null)}
+        />
+      )}
 
-      <FormDrawer
-        open={createOpen}
-        title="新建任务"
-        okText="创建任务"
-        form={createForm}
-        submitting={busy}
-        error={error}
-        width={620}
-        initialValues={{
-          priority: "P1",
-          ownerId: "",
-          // 与 /todos、/notes 一致：管理员建任务时的默认组织跟随页面上的组织筛选器（D-28 的接缝），
-          // 否则在「贝塔组」筛选下新建，任务会落到第一个组织，建完就从当前列表里消失。
-          orgId: data.org || activeOrganizations.at(0)?.id || "",
-          isPrivate: false,
-          dimensionIds: data.dimensions.some((item) => item.id === data.dimension) ? [data.dimension] : [],
-        }}
-        onCancel={() => setCreateOpen(false)}
-        onFinish={(values) => {
-          const title = values.title?.trim();
-          if (!title) return;
-          post({
-            intent: "create",
-            title,
-            description: values.description ?? "",
-            priority: values.priority ?? "P1",
-            ownerId: values.ownerId || "unassigned",
-            dueDate: values.dueDate ? values.dueDate.format("YYYY-MM-DD") : null,
-            isPrivate: Boolean(values.isPrivate),
-            dimensionIds: values.dimensionIds ?? [],
-            ...(isAdmin ? { orgId: values.orgId ?? "" } : {}),
-          });
-        }}
-      >
-        <Form.Item name="title" label="任务标题" rules={[{ required: true, message: "请输入任务标题" }]}>
-          <Input placeholder="例如：整理 2026 秋季报价单" maxLength={120} />
-        </Form.Item>
-        <Form.Item name="description" label="任务说明">
-          <Input.TextArea rows={3} maxLength={500} showCount placeholder="交付标准、背景信息（可选）" />
-        </Form.Item>
-        <Form.Item name="dimensionIds" label="个人任务维度（可选）" extra="可选择多个，也可创建后再设置；仅影响你自己的分类。">
-          <Select mode="multiple" allowClear showSearch={{ optionFilterProp: "label" }} options={dimensionOptions} placeholder="暂不分类" />
-        </Form.Item>
-        <Flex gap="middle" wrap>
-          <Form.Item name="priority" label="优先级" style={{ minWidth: 160, flex: 1 }}>
-            <Select options={PRIORITY_OPTIONS} />
-          </Form.Item>
-          <Form.Item name="dueDate" label="截止日期" style={{ minWidth: 160, flex: 1 }}>
-            <DatePicker format="YYYY-MM-DD" style={{ width: "100%" }} placeholder="可选" />
-          </Form.Item>
-        </Flex>
-        {isAdmin ? (
-          <Form.Item name="orgId" label="所属组织" rules={[{ required: true, message: "请选择任务所属组织" }]}>
-            <Select placeholder="请选择所属组织" options={activeOrganizations.map((org) => ({ value: org.id, label: org.name }))} />
-          </Form.Item>
-        ) : null}
-        {canManage ? (
-          <Flex gap="middle" wrap align="flex-end">
-            <Form.Item name="ownerId" label="负责人" style={{ minWidth: 220, flex: 1 }}>
-              <Select
-                placeholder="未分配"
-                showSearch={{ optionFilterProp: "label" }}
-                options={[
-                  { value: "", label: "未分配" },
-                  ...createAssigneePool
-                    .filter((member) => member.isActive)
-                    .map((member) => ({ value: member.id, label: memberLabel(member) })),
-                ]}
-              />
-            </Form.Item>
-            <Form.Item name="isPrivate" label="私密任务" valuePropName="checked" tooltip="私密任务仅发布人、负责人与全局管理员可见">
-              <Checkbox>仅发布人、负责人与全局管理员可见</Checkbox>
-            </Form.Item>
-          </Flex>
-        ) : null}
-      </FormDrawer>
+      <CreateTaskDrawer data={data} open={createOpen} busy={busy} error={error} onClose={() => setCreateOpen(false)} post={post} />
 
       <FormDrawer
         open={editingTask !== null}
@@ -1653,6 +1147,733 @@ export default function TasksRoute(): React.ReactElement {
         )}
       </Suspense>
     </Flex>
+  );
+}
+
+type TasksData = ReturnType<typeof useLoaderData<typeof loader>>;
+
+type BoardItemProps = {
+  task: TaskRow;
+  label: string;
+  canReport: boolean;
+  dragging: boolean;
+  disabled: boolean;
+  onOpen: (id: string) => void;
+  onEdit: (task: DimensionTarget) => void;
+  onDrag: (id: string | null) => void;
+  state: TasksData["personal"][string] | undefined;
+  dimensions: TasksData["dimensions"];
+  tones: ReturnType<typeof dimensionTones>;
+};
+
+// 加载更多会反序列化整批记录。只比较卡片实际展示的内容，维度配色由其顺序决定。
+function sameBoardItem(prev: BoardItemProps, next: BoardItemProps): boolean {
+  const a = prev.task;
+  const b = next.task;
+  const prevIds = prev.state?.dimensionIds ?? [];
+  const nextIds = next.state?.dimensionIds ?? [];
+  return (
+    prev.label === next.label &&
+    prev.canReport === next.canReport &&
+    prev.dragging === next.dragging &&
+    prev.disabled === next.disabled &&
+    prev.onOpen === next.onOpen &&
+    prev.onEdit === next.onEdit &&
+    prev.onDrag === next.onDrag &&
+    a.id === b.id &&
+    a.title === b.title &&
+    a.description === b.description &&
+    a.orderKey === b.orderKey &&
+    a.priority === b.priority &&
+    a.status === b.status &&
+    a.progress === b.progress &&
+    a.ownerName === b.ownerName &&
+    a.dueDate === b.dueDate &&
+    prev.state?.handled === next.state?.handled &&
+    prevIds.length === nextIds.length &&
+    prevIds.every((id, i) => id === nextIds[i]) &&
+    prev.dimensions.length === next.dimensions.length &&
+    prev.dimensions.every((item, i) => item.id === next.dimensions[i]?.id && item.name === next.dimensions[i]?.name)
+  );
+}
+
+const TaskBoardItem = memo(function TaskBoardItem({
+  task,
+  label,
+  dragging,
+  canReport,
+  disabled,
+  onOpen,
+  onEdit,
+  onDrag,
+  dimensions,
+  state,
+  tones,
+}: BoardItemProps) {
+  const dateLine = useMemo(() => {
+    if (!task.orderKey) return "";
+    const orderDates = orderDatesFromDescription(task.description);
+    return [
+      orderDates.customerDue ? `客户交期 ${orderDates.customerDue}` : "",
+      orderDates.factoryDue ? `工厂交期 ${orderDates.factoryDue}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }, [task.orderKey, task.description]);
+  return (
+    <div
+      className={`task-board-item${dragging ? " is-dragging" : ""}`}
+      draggable={dimensions.length > 0}
+      onDragStart={(event) => {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData(TASK_DRAG_TYPE, task.id);
+        onDrag(task.id);
+      }}
+      onDragEnd={() => onDrag(null)}
+    >
+      <Flex align="flex-start" justify="space-between" gap="small">
+        <Button color="primary" variant="link" className="task-board-title" onClick={() => onOpen(task.id)}>
+          {label}
+        </Button>
+        <IconActionButton
+          label={canReport ? "汇报进度" : "查看详情"}
+          icon={canReport ? <RiseOutlined /> : <EyeOutlined />}
+          onClick={() => onOpen(task.id)}
+          disabled={disabled}
+        />
+      </Flex>
+      <div className="task-board-controls">
+        <PersonalTaskControls task={task} state={state} dimensions={dimensions} tones={tones} onEdit={onEdit} />
+      </div>
+      <Space wrap size={8}>
+        <Tag color={PRIORITY_COLOR[task.priority] ?? "default"} variant="filled">
+          {task.priority}
+        </Tag>
+        <TaskStatusTag status={task.status} />
+        <Typography.Text type="secondary" className="task-board-meta">
+          进度 {task.progress}% · {task.ownerName ?? "未分配"}
+          {task.dueDate ? ` · ${task.dueDate}` : ""}
+        </Typography.Text>
+      </Space>
+      {dateLine ? (
+        <Typography.Text type="secondary" className="task-board-meta">
+          {dateLine}
+        </Typography.Text>
+      ) : null}
+    </div>
+  );
+}, sameBoardItem);
+
+const TaskBoard = memo(function TaskBoard({
+  data,
+  busy,
+  onEdit,
+  post,
+  dimensionToneById,
+}: {
+  data: TasksData;
+  busy: boolean;
+  onEdit: (task: DimensionTarget) => void;
+  post: TaskSubmit;
+  dimensionToneById: ReturnType<typeof dimensionTones>;
+}) {
+  const list = useListParams();
+  const navigate = useNavigate();
+  const navigation = useNavigation();
+  const writing = Boolean(navigation.formMethod && navigation.formMethod !== "GET");
+  // 维度看板拖拽：draggingTaskId 标记正在拖的任务，dropTargetId 给目标卡片加高亮
+  const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const onDrag = useCallback((id: string | null) => {
+    setDraggingTaskId(id);
+    setDropTargetId(null);
+  }, []);
+  // 点击时读取最新的展开数量，避免每次加载都给已有卡片传递新回调。
+  const openDetail = useCallback(
+    (id: string) => {
+      const params = new URLSearchParams(window.location.search);
+      params.set("task", id);
+      void navigate({ search: params.toString() }, { replace: true, preventScrollReset: true });
+    },
+    [navigate],
+  );
+  /**
+   * 拖到另一张维度卡 = 移动到该维度：服务端会清空本人其它维度只保留目标。
+   * 已经只属于这一格时不发请求，避免同卡内误拖产生无意义写入。
+   */
+  const moveTaskToDimension = (taskId: string, dimensionId: string): void => {
+    const state = data.personal[taskId];
+    if (state?.dimensionIds.length === 1 && state.dimensionIds[0] === dimensionId) return;
+    post({ intent: "move-dimension", taskId, dimensionId });
+  };
+  // 看板里同一合同多工厂的订单任务按合同号归组、组内按工厂分行；单工厂与手动任务平铺
+  const boardSections = useMemo(
+    () =>
+      data.board.map((group) => {
+        const orderGroups = new Map<string, TaskRow[]>();
+        const manualTasks: TaskRow[] = [];
+        for (const task of group.tasks as TaskRow[]) {
+          if (!task.orderKey) {
+            manualTasks.push(task);
+            continue;
+          }
+          const contract = task.orderKey.includes("|") ? task.orderKey.slice(0, task.orderKey.lastIndexOf("|")) : task.orderKey;
+          const bucket = orderGroups.get(contract);
+          if (bucket) bucket.push(task);
+          else orderGroups.set(contract, [task]);
+        }
+        const grouped: Array<{ contract: string; tasks: TaskRow[] }> = [];
+        for (const [contract, tasks] of orderGroups) {
+          if (tasks.length > 1) grouped.push({ contract, tasks });
+          else manualTasks.push(...tasks);
+        }
+        return { group, orderGroups: grouped, manualTasks };
+      }),
+    [data.board],
+  );
+  const renderBoardTask = (task: TaskRow, label?: string) => (
+    <TaskBoardItem
+      key={task.id}
+      task={task}
+      label={label ?? task.title}
+      canReport={task.ownerId === data.user.id && !task.archivedAt && !["completed", "pending_review"].includes(task.status)}
+      dragging={draggingTaskId === task.id}
+      disabled={writing}
+      onDrag={onDrag}
+      onOpen={openDetail}
+      onEdit={onEdit}
+      state={data.personal[task.id]}
+      dimensions={data.dimensions}
+      tones={dimensionToneById}
+    />
+  );
+  return (
+    <div className="task-board">
+      {boardSections.map(({ group, orderGroups, manualTasks }) => {
+        const tone = dimensionToneById[group.id];
+        const droppable = group.id !== "unclassified";
+        return (
+          <Card
+            key={group.id}
+            variant="outlined"
+            className={`task-board-card${dropTargetId === group.id ? " is-drop-target" : ""}`}
+            styles={{ body: { padding: 0, display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } }}
+            // 拖到维度卡 = 移动；「未分类」不是真实维度，不作为落点
+            onDragOver={(event) => {
+              if (!droppable || !draggingTaskId) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "move";
+              if (dropTargetId !== group.id) setDropTargetId(group.id);
+            }}
+            onDragLeave={(event) => {
+              if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) setDropTargetId(null);
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              const taskId = event.dataTransfer.getData(TASK_DRAG_TYPE) || draggingTaskId;
+              setDraggingTaskId(null);
+              setDropTargetId(null);
+              if (droppable && taskId) moveTaskToDimension(taskId, group.id);
+            }}
+          >
+            <div className="task-board-head">
+              <span className="task-board-dimension" style={tone ?? {}}>
+                {group.name}
+              </span>
+              <span className="task-board-count">{group.total}</span>
+            </div>
+            <div className="task-board-body">
+              {orderGroups.length || manualTasks.length ? (
+                <>
+                  {orderGroups.map(({ contract, tasks }) => (
+                    <div className="task-board-contract-group" key={contract}>
+                      <div className="task-board-contract-head">
+                        <span className="task-board-contract-name">{contract}</span>
+                        <span className="task-board-count">{tasks.length}</span>
+                      </div>
+                      <div className="task-board-contract-items">
+                        {tasks.map((task) => renderBoardTask(task, `${contract} ${task.orderFactory ?? ""}`.trim()))}
+                      </div>
+                    </div>
+                  ))}
+                  {manualTasks.map((task) => renderBoardTask(task))}
+                  {group.total > group.tasks.length ? (
+                    <Button
+                      type="link"
+                      size="small"
+                      disabled={busy}
+                      onClick={() => {
+                        const next = new URLSearchParams(list.params);
+                        next.set(`show-${group.id}`, String(group.tasks.length + 30));
+                        void navigate({ search: next.toString() }, { replace: true, preventScrollReset: true });
+                      }}
+                    >
+                      加载更多（剩余 {group.total - group.tasks.length}）
+                    </Button>
+                  ) : null}
+                </>
+              ) : (
+                <div className="task-board-empty">
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有任务" />
+                </div>
+              )}
+            </div>
+          </Card>
+        );
+      })}
+    </div>
+  );
+});
+type TaskSubmit = (payload: Record<string, unknown>) => void;
+
+const TaskTable = memo(function TaskTable({
+  data,
+  busy,
+  filtered,
+  selectedKeys,
+  setSelectedKeys,
+  openEdit,
+  openReassign,
+  setDimensionTarget,
+  post,
+  dimensionToneById,
+}: {
+  data: TasksData;
+  busy: boolean;
+  filtered: boolean;
+  selectedKeys: React.Key[];
+  setSelectedKeys: (keys: React.Key[]) => void;
+  openEdit: (task: TaskRow) => void;
+  openReassign: (task: TaskRow) => void;
+  setDimensionTarget: (task: DimensionTarget) => void;
+  post: TaskSubmit;
+  dimensionToneById: ReturnType<typeof dimensionTones>;
+}): React.ReactElement {
+  const { modal } = AntdApp.useApp();
+  const { patch, reset } = useListParams();
+  const { user: me, canManage, today } = data;
+  const rows = data.tasks.rows;
+  const paging = useServerTable<TaskRow>(data.tasks);
+  const virtual = rows.length >= 50;
+  const rowSelection = useMemo(
+    () => ({ selectedRowKeys: selectedKeys, onChange: setSelectedKeys, columnWidth: SELECTION_COLUMN_WIDTH }),
+    [selectedKeys, setSelectedKeys],
+  );
+  const table = useMemo(() => {
+    const isAdmin = me.role === "admin";
+    const openDetail = (task: TaskRow): void => patch({ task: task.id });
+    /**
+     * 「所属组织」列只对管理员渲染（D-28 的合并视图要能看出每行属于哪个组织）。
+     * 列头用与新建/编辑表单**逐字相同**的「所属组织」：同一个字段在列表与表单里只有一个说法（D-47）。
+     */
+    const orgColumn: NonNullable<TableProps<TaskRow>["columns"]> = [
+      {
+        title: "所属组织",
+        dataIndex: "orgName",
+        key: "orgName",
+        shouldCellUpdate: (next, prev) => next.orgName !== prev.orgName,
+        width: 140,
+        render: (_value, task) =>
+          task.orgName ? <Tag color="blue">{task.orgName}</Tag> : <Typography.Text type="secondary">—</Typography.Text>,
+      },
+    ];
+
+    const columns: TableProps<TaskRow>["columns"] = [
+      {
+        title: "任务",
+        dataIndex: "title",
+        key: "title",
+        // 虚拟表格会均分未标宽的列，为任务标题和标签预留可读宽度。
+        ...(virtual ? { width: 340 } : {}),
+        // 表头排序交给服务端（客户端比较器只能排当前这一页）：`sorter: true` 只负责画箭头，
+        // 箭头状态与「点了排序」都由 useServerTable 受控（唯一真相是 URL 上的 ?sort=）
+        sorter: true,
+        sortOrder: paging.sortOrderOf("title"),
+        render: (_value, task) => (
+          <Space orientation="vertical" size={4} style={{ width: "100%" }}>
+            <Flex align="center" gap={6} wrap style={{ width: "100%" }}>
+              <TaskHandled task={task} handled={data.personal[task.id]?.handled ?? false} compact />
+              <Tooltip title={task.title.length > 20 ? task.title : ""}>
+                <Button color="primary" variant="link" className="link-button task-title-link" onClick={() => openDetail(task)}>
+                  {task.title}
+                </Button>
+              </Tooltip>
+              <Tag color={PRIORITY_COLOR[task.priority] ?? "default"} variant="filled">
+                {task.priority}
+              </Tag>
+              {task.isPrivate ? (
+                <Tag color="purple" variant="filled">
+                  私密
+                </Tag>
+              ) : null}
+              {isOverdue(task, today) ? (
+                <Tag color="red" variant="filled">
+                  已逾期
+                </Tag>
+              ) : null}
+              {task.archivedAt ? <Tag variant="filled">已归档</Tag> : null}
+              <TaskDimensionTags state={data.personal[task.id]} dimensions={data.dimensions} tones={dimensionToneById} />
+            </Flex>
+            {task.description ? (
+              // 说明是「副行」：单行省略 + 悬停全文（antd v6 的 `Text` 不再支持 rows，多行省略要用 Paragraph）
+              <Typography.Text
+                type="secondary"
+                ellipsis={{ tooltip: task.description.length > 40 ? task.description : "" }}
+                style={{ display: "block", maxWidth: "100%" }}
+              >
+                {task.description}
+              </Typography.Text>
+            ) : null}
+          </Space>
+        ),
+      },
+      {
+        title: "状态",
+        dataIndex: "status",
+        key: "status",
+        shouldCellUpdate: (next, prev) => next.status !== prev.status,
+        width: 110,
+        render: (_value, task) => <TaskStatusTag status={task.status} />,
+      },
+      {
+        title: "负责人",
+        dataIndex: "ownerName",
+        key: "ownerName",
+        shouldCellUpdate: (next, prev) => next.ownerName !== prev.ownerName,
+        width: 140,
+        render: (_value, task) => task.ownerName ?? <Typography.Text type="secondary">未分配</Typography.Text>,
+      },
+      {
+        title: "进度",
+        dataIndex: "progress",
+        key: "progress",
+        shouldCellUpdate: (next, prev) => next.progress !== prev.progress,
+        width: 180,
+        sorter: true,
+        sortOrder: paging.sortOrderOf("progress"),
+        render: (_value, task) => <Progress percent={task.progress} size="small" />,
+      },
+      {
+        title: "截止日期",
+        dataIndex: "dueDate",
+        key: "dueDate",
+        width: 130,
+        sorter: true,
+        sortOrder: paging.sortOrderOf("dueDate"),
+        render: (_value, task) =>
+          task.dueDate ? (
+            <Typography.Text {...(isOverdue(task, today) ? { type: "danger" as const } : {})}>{task.dueDate}</Typography.Text>
+          ) : (
+            <Typography.Text type="secondary">未设置</Typography.Text>
+          ),
+      },
+      {
+        // 「更新时间范围」筛选器与默认排序真正作用的就是这一列（loader 里按 updated_at 过滤 + ORDER BY updated_at DESC）。
+        // 以前列表只有「截止日期」列，筛选项落在用户看不见的字段上 —— 补上这一列，筛选字段与显示字段才对得上。
+        title: "最近更新",
+        dataIndex: "updatedAt",
+        key: "updatedAt",
+        shouldCellUpdate: (next, prev) => next.updatedAt !== prev.updatedAt,
+        width: 160,
+        sorter: true,
+        sortOrder: paging.sortOrderOf("updatedAt"),
+        render: (_value, task) => (
+          <Typography.Text type="secondary" title={dayjs(task.updatedAt).format("YYYY-MM-DD HH:mm")}>
+            {dayjs(task.updatedAt).format("MM-DD HH:mm")}
+          </Typography.Text>
+        ),
+      },
+      ...(isAdmin ? orgColumn : []),
+      {
+        title: "操作",
+        key: "actions",
+        // 图标动作按钮每个约 36px（`size="small"` + `variant="text"`），最多 8 个；
+        // 普通成员只有「设置维度 + 详情」两个。
+        width: canManage ? 320 : 120,
+        align: "right",
+        ellipsis: false,
+        render: (_value, task) => {
+          const isOwner = task.ownerId === me.id;
+          // 验收权 = 发布任务的组织管理者，管理员只作应急兜底，且负责人不能自验收（D-58）：判据与服务端共用 `canReviewTask`，
+          // 不满足就**整块不渲染**——执行者不该看到一屏点不动的按钮，更不该有「自己验收自己」的入口
+          const canReview = canReviewTask(me, task);
+          const canReport = isOwner && !task.archivedAt && task.status !== "completed" && task.status !== "pending_review";
+          const actions: RowAction[] = [
+            {
+              key: "dimension",
+              label: "设置维度",
+              icon: <SettingOutlined />,
+              onClick: () => setDimensionTarget(task),
+            },
+            {
+              key: "detail",
+              label: canReport ? "汇报进度" : "详情",
+              icon: canReport ? <RiseOutlined /> : <EyeOutlined />,
+              onClick: () => openDetail(task),
+            },
+          ];
+          // 编辑权：管理角色，或任务发布人本人（普通成员只能改自己创建的任务；改派仍限管理角色）
+          if (canEditTask(me, task)) {
+            actions.push({
+              key: "edit",
+              label: "编辑",
+              icon: <EditOutlined />,
+              disabled: Boolean(task.archivedAt),
+              // 只开表单抽屉，不顺手把详情挂到 URL：编辑/改派是独立动作，不该顺带弹一次任务详情
+              onClick: () => openEdit(task),
+            });
+          }
+          if (canManage) {
+            actions.push({
+              key: "reassign",
+              label: "改派",
+              icon: <UserSwitchOutlined />,
+              disabled: Boolean(task.archivedAt),
+              onClick: () => openReassign(task),
+            });
+            if (canSendReminder(task, me.id, today)) {
+              actions.push({
+                key: "remind",
+                label: "手动提醒",
+                icon: <BellOutlined />,
+                onClick: () =>
+                  confirmAction(modal, {
+                    title: "发送逾期提醒？",
+                    content: `将向负责人发送一条关于「${task.title}」的站内提醒，可重复发送。`,
+                    okText: "发送提醒",
+                    onOk: () => post({ intent: "remind", taskId: task.id }),
+                  }),
+              });
+            }
+          }
+          if (canReview && task.status === "pending_review") {
+            actions.push({
+              key: "approve",
+              label: "通过验收",
+              icon: <CheckOutlined />,
+              tone: "primary",
+              onClick: () =>
+                confirmAction(modal, {
+                  title: "确认通过验收？",
+                  content: "通过后任务状态变为「已完成」，进度锁定为 100%。",
+                  okText: "通过验收",
+                  onOk: () => post({ intent: "approve", taskId: task.id }),
+                }),
+            });
+            actions.push({
+              key: "return",
+              label: "退回修改",
+              icon: <RollbackOutlined />,
+              onClick: () => {
+                let reason = RETURN_NOTE_DEFAULT;
+                modal.confirm({
+                  title: "退回修改",
+                  content: (
+                    <Input.TextArea
+                      rows={3}
+                      defaultValue={RETURN_NOTE_DEFAULT}
+                      maxLength={200}
+                      onChange={(event) => (reason = event.target.value)}
+                    />
+                  ),
+                  okText: "退回修改",
+                  cancelText: "取消",
+                  onOk: () => post({ intent: "return", taskId: task.id, note: reason }),
+                });
+              },
+            });
+          }
+          if (canManage && !task.archivedAt) {
+            actions.push({
+              key: "archive",
+              label: "归档任务",
+              icon: <InboxOutlined />,
+              onClick: () =>
+                confirmAction(modal, {
+                  title: "归档该任务？",
+                  content: "归档后任务从列表隐藏，可打开「显示归档」开关查看并恢复。",
+                  okText: "归档",
+                  onOk: () => post({ intent: "archive", taskId: task.id }),
+                }),
+            });
+          }
+          if (canManage && task.archivedAt) {
+            actions.push({
+              key: "restore",
+              label: "恢复任务",
+              icon: <UndoOutlined />,
+              onClick: () => post({ intent: "restore", taskId: task.id }),
+            });
+            actions.push({
+              key: "delete",
+              label: "彻底删除",
+              icon: <DeleteOutlined />,
+              tone: "danger",
+              onClick: () =>
+                confirmDanger(modal, {
+                  title: `彻底删除「${task.title}」？`,
+                  content: "删除后连同评论与进度记录一并移除，无法恢复。",
+                  okText: "彻底删除",
+                  onOk: () => post({ intent: "delete", taskId: task.id }),
+                }),
+            });
+          }
+          return <RowActions actions={actions} disabled={busy} />;
+        },
+      },
+    ];
+    return dataTable<TaskRow>({ columns, selectable: canManage });
+  }, [
+    me,
+    canManage,
+    today,
+    virtual,
+    patch,
+    paging,
+    data.personal,
+    data.dimensions,
+    dimensionToneById,
+    setDimensionTarget,
+    openEdit,
+    openReassign,
+    modal,
+    post,
+    busy,
+  ]);
+  return (
+    <Table<TaskRow>
+      {...table}
+      rowKey="id"
+      size="middle"
+      dataSource={rows}
+      loading={busy}
+      {...(canManage ? { rowSelection } : {})}
+      {...(virtual && typeof table.scroll?.x === "number" ? { virtual: true, scroll: { ...table.scroll, y: 520 } } : {})}
+      pagination={paging.pagination}
+      onChange={paging.onTableChange}
+      locale={{
+        emptyText: (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={
+              <Space orientation="vertical" size={2}>
+                <Typography.Text strong>{filtered ? "没有符合条件的任务" : "暂无任务"}</Typography.Text>
+                <Typography.Text type="secondary">
+                  {filtered ? "调整筛选条件，或重置后查看全部任务。" : "点击右上角「新建任务」派发第一条任务。"}
+                </Typography.Text>
+              </Space>
+            }
+          >
+            {filtered ? <Button onClick={reset}>重置筛选</Button> : null}
+          </Empty>
+        ),
+      }}
+    />
+  );
+});
+
+function CreateTaskDrawer({
+  data,
+  open,
+  busy,
+  error,
+  onClose,
+  post,
+}: {
+  data: TasksData;
+  open: boolean;
+  busy: boolean;
+  error: string;
+  onClose: () => void;
+  post: TaskSubmit;
+}): React.ReactElement {
+  const { canManage } = data;
+  const isAdmin = data.user.role === "admin";
+  const [createForm] = Form.useForm<TaskFormValues>();
+  const activeOrganizations = data.organizations.filter((org) => org.status === "active");
+  /** 新建时的负责人候选：管理员按所选组织过滤（负责人必须属于任务所在组织） */
+  const createOrgId = (Form.useWatch("orgId", createForm) as string | undefined) ?? "";
+  const createAssigneePool = isAdmin
+    ? data.members.filter((member) => member.role === "admin" || member.orgId === createOrgId)
+    : data.members;
+  const dimensionOptions = data.dimensions.map((item) => ({ value: item.id, label: item.name }));
+  return (
+    <FormDrawer
+      open={open}
+      title="新建任务"
+      okText="创建任务"
+      form={createForm}
+      submitting={busy}
+      error={error}
+      width={620}
+      initialValues={{
+        priority: "P1",
+        ownerId: "",
+        // 与 /todos、/notes 一致：管理员建任务时的默认组织跟随页面上的组织筛选器（D-28 的接缝），
+        // 否则在「贝塔组」筛选下新建，任务会落到第一个组织，建完就从当前列表里消失。
+        orgId: data.org || activeOrganizations.at(0)?.id || "",
+        isPrivate: false,
+        dimensionIds: data.dimensions.some((item) => item.id === data.dimension) ? [data.dimension] : [],
+      }}
+      onCancel={onClose}
+      onFinish={(values) => {
+        const title = values.title?.trim();
+        if (!title) return;
+        post({
+          intent: "create",
+          title,
+          description: values.description ?? "",
+          priority: values.priority ?? "P1",
+          ownerId: values.ownerId || "unassigned",
+          dueDate: values.dueDate ? values.dueDate.format("YYYY-MM-DD") : null,
+          isPrivate: Boolean(values.isPrivate),
+          dimensionIds: values.dimensionIds ?? [],
+          ...(isAdmin ? { orgId: values.orgId ?? "" } : {}),
+        });
+      }}
+    >
+      <Form.Item name="title" label="任务标题" rules={[{ required: true, message: "请输入任务标题" }]}>
+        <Input placeholder="例如：整理 2026 秋季报价单" maxLength={120} />
+      </Form.Item>
+      <Form.Item name="description" label="任务说明">
+        <Input.TextArea rows={3} maxLength={500} showCount placeholder="交付标准、背景信息（可选）" />
+      </Form.Item>
+      <Form.Item name="dimensionIds" label="个人任务维度（可选）" extra="可选择多个，也可创建后再设置；仅影响你自己的分类。">
+        <Select mode="multiple" allowClear showSearch={{ optionFilterProp: "label" }} options={dimensionOptions} placeholder="暂不分类" />
+      </Form.Item>
+      <Flex gap="middle" wrap>
+        <Form.Item name="priority" label="优先级" style={{ minWidth: 160, flex: 1 }}>
+          <Select options={PRIORITY_OPTIONS} />
+        </Form.Item>
+        <Form.Item name="dueDate" label="截止日期" style={{ minWidth: 160, flex: 1 }}>
+          <DatePicker format="YYYY-MM-DD" style={{ width: "100%" }} placeholder="可选" />
+        </Form.Item>
+      </Flex>
+      {isAdmin ? (
+        <Form.Item name="orgId" label="所属组织" rules={[{ required: true, message: "请选择任务所属组织" }]}>
+          <Select placeholder="请选择所属组织" options={activeOrganizations.map((org) => ({ value: org.id, label: org.name }))} />
+        </Form.Item>
+      ) : null}
+      {canManage ? (
+        <Flex gap="middle" wrap align="flex-end">
+          <Form.Item name="ownerId" label="负责人" style={{ minWidth: 220, flex: 1 }}>
+            <Select
+              placeholder="未分配"
+              showSearch={{ optionFilterProp: "label" }}
+              options={[
+                { value: "", label: "未分配" },
+                ...createAssigneePool
+                  .filter((member) => member.isActive)
+                  .map((member) => ({ value: member.id, label: memberLabel(member) })),
+              ]}
+            />
+          </Form.Item>
+          <Form.Item name="isPrivate" label="私密任务" valuePropName="checked" tooltip="私密任务仅发布人、负责人与全局管理员可见">
+            <Checkbox>仅发布人、负责人与全局管理员可见</Checkbox>
+          </Form.Item>
+        </Flex>
+      ) : null}
+    </FormDrawer>
   );
 }
 

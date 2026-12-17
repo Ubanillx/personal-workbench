@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { App as AntdApp } from "antd";
 import type { TablePaginationConfig, TableProps } from "antd";
 import { useSearchParams } from "react-router";
@@ -53,17 +53,20 @@ export function useListParams(): {
   reset: () => void;
 } {
   const [params, setParams] = useSearchParams();
-  const patch = (changes: Record<string, string | null>): void => {
-    const next = new URLSearchParams(params);
-    // 只改页码（点分页条）或只改视图参数（打开详情抽屉）时保留当前页；动了别的参数就回第 1 页
-    const keepsPage = Object.keys(changes).every((key) => key === LIST_PARAMS.page || (VIEW_PARAMS as readonly string[]).includes(key));
-    if (!keepsPage) next.delete(LIST_PARAMS.page);
-    for (const [key, value] of Object.entries(changes)) {
-      if (value === null || value === "") next.delete(key);
-      else next.set(key, value);
-    }
-    setParams(next, { replace: true });
-  };
+  const patch = useCallback(
+    (changes: Record<string, string | null>): void => {
+      const next = new URLSearchParams(params);
+      // 只改页码（点分页条）或只改视图参数（打开详情抽屉）时保留当前页；动了别的参数就回第 1 页
+      const keepsPage = Object.keys(changes).every((key) => key === LIST_PARAMS.page || (VIEW_PARAMS as readonly string[]).includes(key));
+      if (!keepsPage) next.delete(LIST_PARAMS.page);
+      for (const [key, value] of Object.entries(changes)) {
+        if (value === null || value === "") next.delete(key);
+        else next.set(key, value);
+      }
+      setParams(next, { replace: true });
+    },
+    [params, setParams],
+  );
   return {
     params,
     get: (key, fallback = "") => params.get(key) ?? fallback,
@@ -86,40 +89,50 @@ export function useListParams(): {
  * <Table<TaskRow> {...tableProps} pagination={table.pagination} onChange={table.onTableChange} />
  * ```
  */
-export function useServerTable<T>(list: Paged<T>): {
+export function useServerTable<T>(list: Paged<T>) {
+  const { patch } = useListParams();
+  return useTablePaging(list, patch);
+}
+
+/** 列表和详情独立加载时，由父路由提供只依赖列表查询条件的更新函数。 */
+export function useTablePaging<T>(
+  list: Paged<T>,
+  patch: (changes: Record<string, string | null>) => void,
+): {
   pagination: TablePaginationConfig;
   onTableChange: NonNullable<TableProps<T>["onChange"]>;
   onPaginationChange: (page: number, size: number) => void;
   /** 列上写 `sortOrder: sortOrderOf("title")`：箭头跟着**服务端实际采用**的排序走 */
   sortOrderOf: (key: string) => SortArrow;
 } {
-  const { patch } = useListParams();
-  const onTableChange: NonNullable<TableProps<T>["onChange"]> = (next, _filters, sorter, extra) => {
-    const changes: Record<string, string | null> = paginationChanges(list, next.current ?? list.page, next.pageSize ?? list.size);
-    // 翻页事件也会携带当前已生效的 sorter；只有明确是 sort 动作时才更新排序，
-    // 否则每次翻页都会把当前页误重置成 1（antd Table 的 onChange extra.action）。
-    if (extra.action === "sort") {
-      const single = Array.isArray(sorter) ? sorter[0] : sorter;
-      // 表头点击：箭头清空（第三次点击）等于回到服务端默认排序，所以把参数删掉而不是写个空值
-      const key = single?.columnKey ?? single?.field;
-      if (key !== undefined && key !== null) {
-        const order = single?.order;
-        changes[LIST_PARAMS.sort] = order ? String(key) : null;
-        changes[LIST_PARAMS.order] = order === "descend" ? "desc" : order ? "asc" : null;
-        changes[LIST_PARAMS.page] = "1";
+  return useMemo(() => {
+    const onTableChange: NonNullable<TableProps<T>["onChange"]> = (next, _filters, sorter, extra) => {
+      const changes: Record<string, string | null> = paginationChanges(list, next.current ?? list.page, next.pageSize ?? list.size);
+      // 翻页事件也会携带当前已生效的 sorter；只有明确是 sort 动作时才更新排序，
+      // 否则每次翻页都会把当前页误重置成 1（antd Table 的 onChange extra.action）。
+      if (extra.action === "sort") {
+        const single = Array.isArray(sorter) ? sorter[0] : sorter;
+        // 表头点击：箭头清空（第三次点击）等于回到服务端默认排序，所以把参数删掉而不是写个空值
+        const key = single?.columnKey ?? single?.field;
+        if (key !== undefined && key !== null) {
+          const order = single?.order;
+          changes[LIST_PARAMS.sort] = order ? String(key) : null;
+          changes[LIST_PARAMS.order] = order === "descend" ? "desc" : order ? "asc" : null;
+          changes[LIST_PARAMS.page] = "1";
+        }
       }
-    }
-    patch(changes);
-  };
-  return {
-    pagination: {
-      ...paginationBase,
-      current: list.page,
-      pageSize: list.size,
-      total: list.total,
-    },
-    onTableChange,
-    onPaginationChange: (page, size) => patch(paginationChanges(list, page, size)),
-    sortOrderOf: (key: string): SortArrow => (list.sort.key === key ? (list.sort.direction === "desc" ? "descend" : "ascend") : null),
-  };
+      patch(changes);
+    };
+    return {
+      pagination: {
+        ...paginationBase,
+        current: list.page,
+        pageSize: list.size,
+        total: list.total,
+      },
+      onTableChange,
+      onPaginationChange: (page, size) => patch(paginationChanges(list, page, size)),
+      sortOrderOf: (key: string): SortArrow => (list.sort.key === key ? (list.sort.direction === "desc" ? "descend" : "ascend") : null),
+    };
+  }, [list, patch]);
 }

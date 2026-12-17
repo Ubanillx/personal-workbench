@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type React from "react";
 import { useFetcher } from "react-router";
 import { Alert, App as AntdApp, Button, Checkbox, Drawer, Empty, Flex, Form, Input, Select, Space, Tag, Tooltip, Typography } from "antd";
@@ -6,92 +6,135 @@ import { SettingOutlined } from "@ant-design/icons";
 import { FormDrawer } from "./crud-drawer";
 import { confirmDanger, IconActionButton } from "./crud-actions";
 import { useCrudFeedback } from "./crud-hooks";
-import { dimensionTones } from "../lib/dimension-tones";
+import type { DimensionTone } from "../lib/dimension-tones";
 import type { PersonalTaskState, TaskDimension } from "../lib/task-dimensions.server";
 
 type Feedback = { ok: true; notice: string } | { error: string };
 
-export function PersonalTaskControls({
-  taskId,
-  title,
-  state,
-  dimensions,
-  mode = "all",
+export type DimensionTarget = { id: string; title: string };
+
+export function TaskHandled({
+  task,
+  handled,
+  compact = false,
 }: {
-  taskId: string;
-  title: string;
-  state: PersonalTaskState;
-  dimensions: TaskDimension[];
-  /** 表格里拆成两段渲染：handled 勾选框、tags 维度标签，避免每行堆三行 */
-  mode?: "all" | "summary" | "dimension" | "handled" | "tags";
+  task: DimensionTarget;
+  handled: boolean;
+  compact?: boolean;
 }): React.ReactElement {
   const fetcher = useFetcher<Feedback>();
-  const [open, setOpen] = useState(false);
-  const [form] = Form.useForm<{ dimensionIds: string[] }>();
-  const { error } = useCrudFeedback(fetcher.data, () => setOpen(false));
-  const busy = fetcher.state !== "idle";
-  // 与看板卡片标题同一份配色：同一维度在标题和行内标签里颜色一致
-  const tones = useMemo(() => dimensionTones(dimensions.map((item) => item.id)), [dimensions]);
-  const showHandled = mode === "all" || mode === "summary" || mode === "handled";
-  const showTags = mode === "all" || mode === "summary" || mode === "tags";
-  const showGear = mode === "all" || mode === "dimension";
-  const post = (body: Record<string, unknown>): void => {
-    void fetcher.submit({ intent: "personal-task", taskId, ...body }, { method: "post", action: "/tasks", encType: "application/json" });
-  };
+  const { error } = useCrudFeedback(fetcher.data);
+  const checkbox = (
+    <Checkbox
+      aria-label={`本人已处理：${task.title}`}
+      checked={handled}
+      disabled={fetcher.state !== "idle"}
+      onChange={(event) =>
+        void fetcher.submit(
+          { intent: "personal-task", taskId: task.id, handled: event.target.checked },
+          { method: "post", action: "/tasks", encType: "application/json" },
+        )
+      }
+    >
+      {compact ? null : "本人已处理"}
+    </Checkbox>
+  );
   return (
     <>
-      <Flex align="center" gap="small" wrap>
-        {showHandled
-          ? (() => {
-              const checkbox = (
-                <Checkbox
-                  aria-label={`本人已处理：${title}`}
-                  checked={state.handled}
-                  disabled={busy}
-                  onChange={(event) => post({ handled: event.target.checked })}
-                >
-                  {mode === "handled" ? null : "本人已处理"}
-                </Checkbox>
-              );
-              // 表格里只留勾选框，靠悬停说明含义，避免每行重复四个字
-              return mode === "handled" ? <Tooltip title="本人已处理">{checkbox}</Tooltip> : checkbox;
-            })()
-          : null}
-        {showTags
-          ? dimensions
-              .filter((item) => state.dimensionIds.includes(item.id))
-              .map((item) => (
-                <Tag key={item.id} variant="filled" style={tones[item.id] ?? {}}>
-                  {item.name}
-                </Tag>
-              ))
-          : null}
-        {showGear ? <IconActionButton label="设置维度" icon={<SettingOutlined />} disabled={busy} onClick={() => setOpen(true)} /> : null}
-      </Flex>
-      {error && !open ? <Alert type="error" showIcon title={error} /> : null}
-      <FormDrawer
-        open={open}
-        title={`设置个人维度：${title}`}
-        form={form}
-        submitting={busy}
-        error={error}
-        width={480}
-        formKey={taskId}
-        initialValues={{ dimensionIds: state.dimensionIds }}
-        onCancel={() => setOpen(false)}
-        onFinish={(values) => post({ dimensionIds: values.dimensionIds ?? [] })}
-      >
-        <Form.Item name="dimensionIds" label="个人任务维度" extra="可选多个；清空后进入未分类，不改变他人的分类。">
-          <Select
-            mode="multiple"
-            allowClear
-            showSearch={{ optionFilterProp: "label" }}
-            options={dimensions.map((item) => ({ value: item.id, label: item.name }))}
-            placeholder="暂不分类"
-          />
-        </Form.Item>
-      </FormDrawer>
+      {compact ? <Tooltip title="本人已处理">{checkbox}</Tooltip> : checkbox}
+      {error ? <Alert type="error" showIcon title={error} /> : null}
     </>
+  );
+}
+
+export function TaskDimensionTags({
+  dimensions,
+  tones,
+  state,
+}: {
+  dimensions: TaskDimension[];
+  tones: Record<string, DimensionTone>;
+  state: PersonalTaskState | undefined;
+}): React.ReactElement | null {
+  if (!state?.dimensionIds.length) return null;
+  return (
+    <>
+      {dimensions
+        .filter((item) => state.dimensionIds.includes(item.id))
+        .map((item) => (
+          <Tag key={item.id} variant="filled" style={tones[item.id] ?? {}}>
+            {item.name}
+          </Tag>
+        ))}
+    </>
+  );
+}
+
+export function PersonalTaskControls({
+  task,
+  state,
+  dimensions,
+  tones,
+  onEdit,
+}: {
+  task: DimensionTarget;
+  state: PersonalTaskState | undefined;
+  dimensions: TaskDimension[];
+  tones: Record<string, DimensionTone>;
+  onEdit: (task: DimensionTarget) => void;
+}): React.ReactElement {
+  return (
+    <Flex align="center" gap="small" wrap>
+      <TaskHandled task={task} handled={state?.handled ?? false} />
+      <TaskDimensionTags dimensions={dimensions} tones={tones} state={state} />
+      <IconActionButton label="设置维度" icon={<SettingOutlined />} onClick={() => onEdit(task)} />
+    </Flex>
+  );
+}
+
+/** 只为当前编辑的任务挂载一份表单。切换任务时用 key 隔离提交反馈。 */
+export function TaskDimensionEditor({
+  task,
+  dimensions,
+  state,
+  onClose,
+}: {
+  task: DimensionTarget;
+  dimensions: TaskDimension[];
+  state: PersonalTaskState | undefined;
+  onClose: () => void;
+}): React.ReactElement {
+  const fetcher = useFetcher<Feedback>();
+  const [form] = Form.useForm<{ dimensionIds: string[] }>();
+  const { error } = useCrudFeedback(fetcher.data, onClose);
+  return (
+    <FormDrawer
+      open
+      title={`设置个人维度：${task.title}`}
+      form={form}
+      submitting={fetcher.state !== "idle"}
+      error={error}
+      width={480}
+      formKey={task.id}
+      initialValues={{ dimensionIds: state?.dimensionIds ?? [] }}
+      onCancel={onClose}
+      onFinish={(values) =>
+        void fetcher.submit(
+          { intent: "personal-task", taskId: task.id, dimensionIds: values.dimensionIds ?? [] },
+          { method: "post", action: "/tasks", encType: "application/json" },
+        )
+      }
+    >
+      <Form.Item name="dimensionIds" label="个人任务维度" extra="可选多个；清空后进入未分类，不改变他人的分类。">
+        <Select
+          mode="multiple"
+          allowClear
+          showSearch={{ optionFilterProp: "label" }}
+          options={dimensions.map((item) => ({ value: item.id, label: item.name }))}
+          placeholder="暂不分类"
+        />
+      </Form.Item>
+    </FormDrawer>
   );
 }
 
