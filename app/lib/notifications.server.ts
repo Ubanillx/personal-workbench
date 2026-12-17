@@ -37,9 +37,9 @@ const BUS_EVENT = "notification";
 const VISIBILITY_EVENT = "notification-visibility";
 
 /** 历史通知不删除；每次读取都按任务的当前归属、负责人及隐私状态过滤。 */
-export function notificationScope(user: User): { where: string; params: string[] } {
+export function notificationScope(user: User, database?: Db): { where: string; params: string[] } {
   const scope = taskVisibilityClauses(user);
-  const order = orderVisibilityClause(user, "o");
+  const order = orderVisibilityClause(user, "o", database);
   return {
     // 任务通知按任务当前可见性；订单通知按订单当前授权过滤（撤销协作后历史通知立即不可见）
     where: `n.recipient_id=?
@@ -50,7 +50,7 @@ export function notificationScope(user: User): { where: string; params: string[]
 }
 
 export function listNotifications(database: Db, user: User, unreadOnly: boolean, limit?: number): NotificationPayload[] {
-  const { where, params } = notificationScope(user);
+  const { where, params } = notificationScope(user, database);
   return rows<NotificationPayload>(
     database,
     `SELECT n.id,n.recipient_id AS recipientId,n.actor_id AS actorId,n.task_id AS taskId,n.report_id AS reportId,n.order_id AS orderId,n.event_type AS eventType,n.title,n.message,n.is_read AS isRead,n.created_at AS createdAt,n.read_at AS readAt FROM notifications n WHERE ${where}${unreadOnly ? " AND n.is_read=0" : ""} ORDER BY n.created_at DESC${limit === undefined ? "" : " LIMIT ?"}`,
@@ -60,7 +60,7 @@ export function listNotifications(database: Db, user: User, unreadOnly: boolean,
 }
 
 export function countUnreadNotifications(database: Db, user: User): number {
-  const { where, params } = notificationScope(user);
+  const { where, params } = notificationScope(user, database);
   return one<{ n: number }>(database, `SELECT COUNT(*) AS n FROM notifications n WHERE ${where} AND n.is_read=0`, ...params)?.n ?? 0;
 }
 

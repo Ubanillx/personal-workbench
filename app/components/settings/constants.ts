@@ -44,10 +44,11 @@ export const REQUEST_STATUS_COLOR: Record<JoinRequestStatus, string> = {
   cancelled: "default",
 };
 
-/** 本组织成员只有 manager / member 两种角色（admin 不隶属组织） */
+/** 产品员按当前组织设置。 */
 export const ROLE_FILTER_OPTIONS = [
   { value: "all", label: "全部角色" },
   { value: "manager", label: "组织管理者" },
+  { value: "product", label: "产品员" },
   { value: "member", label: "普通用户" },
 ];
 

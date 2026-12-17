@@ -16,6 +16,10 @@ export function canManageRole(role: UserRole): boolean {
 /** 验收判据要看的两个字段（都来自 `tasks` 行）：发布人 `created_by` 与负责人 `owner_id` */
 export type ReviewTarget = { createdBy: string; ownerId: string | null };
 
+export function canCommentTask(actor: { id: string; role: UserRole }, task: ReviewTarget): boolean {
+  return canManageRole(actor.role) || task.createdBy === actor.id || task.ownerId === actor.id;
+}
+
 /**
  * 任务元信息编辑权（标题 / 说明 / 优先级 / 截止日期）：
  * - admin / manager：可以改，组织边界由 `assertOrgAccess` 另判；

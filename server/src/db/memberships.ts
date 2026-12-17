@@ -14,6 +14,7 @@ export type MembershipRow = {
   orgId: string;
   orgName: string;
   role: MembershipRole;
+  isProduct: number;
   joinedAt: string;
   endedAt: string | null;
   orgStatus: string;
@@ -21,7 +22,7 @@ export type MembershipRow = {
 
 export type ResolvedOrg = { orgId: string; orgName: string; role: MembershipRole };
 
-const MEMBERSHIP_SELECT = `SELECT m.org_id AS orgId, o.name AS orgName, m.role AS role,
+const MEMBERSHIP_SELECT = `SELECT m.org_id AS orgId, o.name AS orgName, m.role AS role, m.is_product AS isProduct,
                                    m.joined_at AS joinedAt, m.ended_at AS endedAt, o.status AS orgStatus
                               FROM organization_memberships m
                               JOIN organizations o ON o.id = m.org_id`;

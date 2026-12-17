@@ -332,6 +332,8 @@ function accountWhere(filters: AccountFilters, orgId: string | undefined, prefix
     clauses.push(`${prefix}.role=?`);
     params.push(filters.role);
   }
+  if (prefix === "m" && filters.role === "product") clauses.push("m.is_product=1");
+  if (prefix === "m" && filters.role === "member") clauses.push("m.is_product=0");
   if (filters.state === "active") clauses.push("u.is_active=1");
   if (filters.state === "inactive") clauses.push("u.is_active=0");
   return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", params };
@@ -352,7 +354,7 @@ export function membersPage(orgId: string, filters: AccountFilters, paging: Pagi
   const { where, params } = accountWhere(filters, orgId, "m");
   return pageOf<Record<string, unknown>>({
     database: db(),
-    select: MEMBER_SELECT,
+    select: `SELECT ${MEMBER_COLUMNS},m.is_product AS isProduct ${MEMBER_SOURCE}`,
     source: MEMBER_SOURCE,
     where,
     params,

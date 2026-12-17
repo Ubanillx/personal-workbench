@@ -8,6 +8,16 @@ import { ACCOUNTS, IDS, NEW_PASSWORDS } from "./fixture";
  * `anon` = 不带 Cookie，用于验证 401 边界，没有凭据。
  */
 export type Role = "admin" | "managerA" | "memberA" | "memberA2" | "managerB" | "memberB" | "noOrg" | "mustChange" | "anon";
+
+/** 由 SSR 冒烟在设置页授权和撤销后分别回放。 */
+export const workVisibilityCases = [
+  { path: `/api/tasks/${IDS.taskOfA2}/activity`, method: "GET", granted: 200, revoked: 403 },
+  { path: `/api/tasks/${IDS.taskOfA2}/comments`, method: "GET", granted: 200, revoked: 403 },
+  { path: `/api/tasks/${IDS.taskOfA2}/comments`, method: "POST", granted: 403, revoked: 403 },
+  { path: `/api/tasks/${IDS.taskOfA2}/progress`, method: "POST", granted: 403, revoked: 403 },
+  { path: `/api/tasks/${IDS.taskOfA2}`, method: "PATCH", granted: 403, revoked: 403 },
+  { path: `/api/tasks/${IDS.taskOfB}/activity`, method: "GET", granted: 404, revoked: 404 },
+] as const;
 export type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
 export type ContractCase = {

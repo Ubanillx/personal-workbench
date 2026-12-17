@@ -15,7 +15,7 @@ async function stagePreMembershipMigrations(directory: string): Promise<string> 
   const target = path.join(directory, "migrations");
   await mkdir(target, { recursive: true });
   for (const file of await readdir(migrationsDirectory)) {
-    if (!file.endsWith(".sql") || /^03[34]_/u.test(file)) continue;
+    if (!file.endsWith(".sql") || Number.parseInt(file, 10) > 32) continue;
     await copyFile(path.join(migrationsDirectory, file), path.join(target, file));
   }
   return target;

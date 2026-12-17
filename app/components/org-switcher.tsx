@@ -6,11 +6,11 @@ import { useFetcher, useRevalidator } from "react-router";
 import type { MenuProps } from "antd";
 
 /** 顶部「当前组织」切换器：普通用户/管理者在自己的有效成员关系中切换；管理员保持全部组织视图 */
-export type OrgOption = { orgId: string; orgName: string; role: "manager" | "member" };
+export type OrgOption = { orgId: string; orgName: string; role: "manager" | "member" | "product" };
 
 type SwitchResponse = { ok: true; data: { activeOrgId: string | null } } | { ok: false; error?: { code?: string; message?: string } };
 
-const ROLE_LABEL: Record<OrgOption["role"], string> = { manager: "组织管理者", member: "普通成员" };
+const ROLE_LABEL: Record<OrgOption["role"], string> = { manager: "组织管理者", member: "普通成员", product: "产品员" };
 
 export function OrgSwitcher({
   memberships,

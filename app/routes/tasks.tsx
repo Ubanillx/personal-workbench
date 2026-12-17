@@ -82,11 +82,12 @@ import { dimensionTones } from "../lib/dimension-tones";
 import { orderDatesFromDescription } from "../lib/order-rules";
 import { listOrderRules } from "../lib/order-rules.server";
 import { readPayload } from "../lib/form.server";
-import { listOrganizations, taskAssigneeCandidates, type AccountOption } from "../lib/organization.server";
+import { listMembers, listOrganizations, taskAssigneeCandidates, type AccountOption } from "../lib/organization.server";
 import { pagingOf, sortOf, type Paged } from "../lib/paging";
 import { sortableKeys } from "../lib/paging.server";
 import { assertOrgAccess } from "../lib/session.server";
-import { canEditTask, canReviewTask } from "../lib/task-permissions";
+import { canCommentTask, canEditTask, canReviewTask } from "../lib/task-permissions";
+import { assistantIds } from "../lib/product-role.server";
 import {
   addComment,
   approveTask,
@@ -265,6 +266,7 @@ export async function loader({ request }: { request: Request }) {
   const database = db();
   notifyOverdueTasks(database);
   const canManage = canManageTasks(user);
+  const supervised = new Set(assistantIds(user));
   const includeArchived = canManage && url.searchParams.get("archived") === "1";
   const status = url.searchParams.get("status") ?? undefined;
   const assignee = url.searchParams.get("assignee") ?? undefined;
@@ -389,6 +391,12 @@ export async function loader({ request }: { request: Request }) {
       status: String(item.status),
     })) as OrgOption[],
     members: taskAssigneeCandidates(user),
+    supervised:
+      supervised.size && user.orgId
+        ? listMembers(user.orgId)
+            .filter((m) => supervised.has(String(m.id)))
+            .map((m) => ({ value: String(m.id), label: String(m.name) }))
+        : [],
   };
 }
 
@@ -984,9 +992,13 @@ export default function TasksRoute(): React.ReactElement {
         title="任务进展"
         eyebrow="TASKS"
         description={
-          canManage ? "查看权限范围内的组织任务，可切换优先级排序。" : "仅显示本组织内我发布或当前负责的任务，默认高优先级在前。"
+          canManage
+            ? "查看权限范围内的组织任务，可切换优先级排序。"
+            : data.supervised.length
+              ? `除本人任务外，还可只读查看 ${data.supervised.map((m) => m.label).join("、")} 负责的非私密任务。`
+              : "仅显示本组织内我发布或当前负责的任务，默认高优先级在前。"
         }
-        help="普通成员仅能查看本组织内自己发布或当前负责的任务；组织管理者保留本组织非私密任务视图，私密任务仅发布人、负责人与全局管理员可见。普通成员默认按 P0 → P1 → P2 排序，同优先级最近更新在前；排序随当前地址保留。负责人只能汇报本人任务的进度，进度到 100% 后由发布任务的组织管理者通过 / 退回验收，管理员只作应急兜底。时间范围按最近更新时间筛选，统计与当前列表一致。企微导入的目标组织默认跟随下面的组织筛选器。"
+        help="普通成员可查看本人发布或负责的任务。产品员还可查看自己助理负责的非私密任务。组织管理者可查看本组织非私密任务，私密任务仅发布人、负责人与全局管理员可见。普通成员默认按 P0 → P1 → P2 排序，同优先级最近更新在前。负责人只能汇报本人任务的进度，进度到 100% 后由发布任务的组织管理者通过或退回验收，管理员只作应急兜底。时间范围按最近更新时间筛选，统计与当前列表一致。企微导入的目标组织默认跟随下面的组织筛选器。"
         extra={
           <>
             <Button icon={<ProfileOutlined />} onClick={() => setOrderTrackingOpen(true)}>
@@ -1079,6 +1091,7 @@ export default function TasksRoute(): React.ReactElement {
                   options={[
                     { value: "all", label: "全部负责人" },
                     { value: "mine", label: "我负责的" },
+                    ...data.supervised,
                     { value: "unassigned", label: "未分配" },
                     ...data.members.filter((member) => member.isActive).map((member) => ({ value: member.id, label: memberLabel(member) })),
                   ]}
@@ -1836,7 +1849,7 @@ function TaskDetailDrawer({
           {activity.length ? (
             <Timeline
               items={activity.map((item) => {
-                const mine = item.kind === "comment" && item.authorId === me.id;
+                const mine = item.kind === "comment" && item.authorId === me.id && canCommentTask(me, task);
                 const editing = editingCommentId === item.id;
                 return {
                   key: `${item.kind}-${item.id}`,
@@ -1904,7 +1917,7 @@ function TaskDetailDrawer({
           )}
         </Card>
 
-        <CommentBox taskId={task.id} busy={busy} onPost={onPost} />
+        {canCommentTask(me, task) ? <CommentBox taskId={task.id} busy={busy} onPost={onPost} /> : <Tag>仅查看</Tag>}
       </Flex>
     </Drawer>
   );

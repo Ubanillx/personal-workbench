@@ -5,17 +5,19 @@ import { listNotes, noteWhere } from "./notes.server";
 import { countUnreadNotifications } from "./notifications.server";
 import { notifyOverdueTasks, visible, TASK_SOURCE, taskWhere } from "./tasks.server";
 import { listTodos, todoWhere } from "./todos.server";
+import { assistantIds } from "./product-role.server";
 
 /**
  * 概览页顶部的「数据范围」文案：管理员看的是合并视图，其他人看的是本组织
  * （`orgName` 为空时按 D-24/D-34 明确写出来，而不是含糊地显示为空）。
  * 「谁看得见什么」的角色判断只出现在 dashboard 域模块里，页面不再自己维护旧的角色映射。
  *
- * 普通成员仅看本人发布/负责的任务；管理者看本组织非私密任务和本人相关的私密任务，
+ * 普通成员看本人任务与授权人员的非私密任务；管理者看本组织非私密任务和本人相关的私密任务，
  * 待办与随手记则是**只有自己**的 —— 三块数据的范围不同，文案不能笼统写成「本组织数据」。
  */
 export function dashboardScopeLabel(user: User): string {
   if (user.role === "admin") return "全部组织（合并视图）";
+  if (assistantIds(user).length) return `本组织：${user.orgName}（任务：本人及我的助理）`;
   if (user.role === "member") return `本组织：${user.orgName ?? "尚未加入组织"}（任务：我发布或负责的）`;
   return `本组织：${user.orgName ?? "尚未加入组织"}（任务：全部非私密）`;
 }

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { TaskStatus } from "../../shared/types/domain";
 import { clamp, date, db, flag, now, one, ownerIdOf, priority, rows, run, type User } from "./db.server";
 import { assertOrgAccess, orgIsActive } from "./session.server";
-import { canEditTask, canReviewTask } from "./task-permissions";
+import { canCommentTask, canEditTask, canReviewTask } from "./task-permissions";
 import { invalidateTaskNotifications } from "./notifications.server";
 import {
   canManageTasks,
@@ -394,6 +394,7 @@ export function addComment(user: User, id: string, body: Record<string, unknown>
   const located = viewable(user, id, "无权评论该任务");
   if (!located.ok) return located.failure;
   const task = located.task;
+  if (!canCommentTask(user, task)) return failed("FORBIDDEN", "仅可查看该任务", 403);
   const content = String(body.content ?? body.text ?? "").trim();
   if (!content) return failed("VALIDATION_ERROR", "评论内容不能为空", 400);
   const stamp = now();
@@ -434,6 +435,7 @@ export function updateComment(
   const located = viewable(user, id, "无权修改该评论");
   if (!located.ok) return located.failure;
   const task = located.task;
+  if (!canCommentTask(user, task)) return failed("FORBIDDEN", "仅可查看该任务", 403);
   const comment = one<{ authorId: string }>(
     database,
     "SELECT author_id AS authorId FROM task_comments WHERE id=? AND task_id=?",

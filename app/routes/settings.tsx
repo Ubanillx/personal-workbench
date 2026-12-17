@@ -17,6 +17,7 @@ const OrgOverviewTab = lazy(async () => ({ default: (await import("../components
 import type { MemberRow } from "../components/settings/types";
 const WebDavTab = lazy(async () => ({ default: (await import("../components/settings/webdav-tab")).WebDavTab }));
 import { readPayload } from "../lib/form.server";
+import { productMembers, setProductRole } from "../lib/product-role.server";
 import {
   ACCOUNT_SORTABLE,
   accountCounts,
@@ -164,6 +165,7 @@ export async function loader({ request }: { request: Request }) {
     orgRows,
     current,
     members: members as unknown as Paged<MemberRow>,
+    productMembers: tab === "members" && current?.status === "active" ? productMembers(current.id) : [],
     candidates,
     pending,
     history,
@@ -203,6 +205,11 @@ export async function action({ request }: { request: Request }): Promise<ActionR
   const approve = payload.approve === true || payload.approve === "true";
 
   switch (intent) {
+    case "product-role": {
+      if (payload.orgId !== orgId) return { error: "当前组织已变化，请刷新后重试" };
+      const error = setProductRole(user, orgId, memberId, payload.role, payload.assistantIds);
+      return error ? { error } : { ok: true, notice: payload.role === "product" ? "产品员权限已保存" : "已设为普通用户" };
+    }
     case "create":
       // 统一门禁只到 manager，建组织必须再确认是管理员
       if (!isAdmin) return { error: "只有管理员可以创建组织" };
@@ -389,6 +396,7 @@ export default function SettingsRoute(): React.ReactElement {
           organizations={data.organizations}
           current={data.current}
           members={data.members}
+          productMembers={data.productMembers}
           candidates={data.candidates}
           pending={data.pending}
           history={data.history}

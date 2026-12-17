@@ -27,7 +27,11 @@ export class SqliteMigrationRunner {
         const version = file.replace(/\.sql$/u, "");
         if (applied.has(version)) continue;
         const sql = readFileSync(path.join(this.migrationsDirectory, file), "utf8");
-        this.database.exec(sql);
+        // 早期 033 与现行 033 同名，SQLite 不支持 ADD COLUMN IF NOT EXISTS。
+        const alreadyHasEndDate =
+          version === "043_membership_ended_at" &&
+          this.database.prepare("SELECT 1 FROM pragma_table_info('organization_memberships') WHERE name='ended_at'").get();
+        if (!alreadyHasEndDate) this.database.exec(sql);
         this.database.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)").run(version, new Date().toISOString());
         appliedNow.push(version);
       }

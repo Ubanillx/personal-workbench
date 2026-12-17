@@ -12,6 +12,7 @@ export type MemberRow = {
   email: string;
   name: string;
   role: UserRole;
+  isProduct?: number;
   orgId: string | null;
   orgName: string | null;
   isActive: number;
