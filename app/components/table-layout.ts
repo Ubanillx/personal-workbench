@@ -32,7 +32,7 @@ import { DEFAULT_PAGE_SIZE, PAGE_SIZES } from "../lib/paging";
 /** 未显式声明宽度的文本列按这个宽度参与总宽计算（不是渲染宽度，只用于估算滚动条阈值） */
 const DEFAULT_COLUMN_WIDTH = 160;
 /** 勾选列的实测宽度（`rc-table` 的 `SELECTION_COLUMN_WIDTH` 是 32，加两侧单元格内边距） */
-const SELECTION_COLUMN_WIDTH = 64;
+export const SELECTION_COLUMN_WIDTH = 64;
 /** 没有任何可计算宽度时的兜底最小宽度：给表格一个横向滚动的下限，而不是让列被压到不可读 */
 const FALLBACK_TABLE_WIDTH = 320;
 
