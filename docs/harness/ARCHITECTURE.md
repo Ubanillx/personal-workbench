@@ -117,7 +117,7 @@ React Router 会将浏览器 `Origin: https://192.168.3.251` 与它比较，不�
 > [`ACCOUNTS_AND_ORGS.md`](ACCOUNTS_AND_ORGS.md) §4、§23、§24、§25 与 §26。
 > 「重要文件」的两个可见范围：`org`（默认，组织内公开）与 `private`（创建人 + 本组织管理员）。
 
-> 2026-10-13 起普通成员任务范围收紧为本人发布/当前负责，见 `ACCOUNTS_AND_ORGS.md` §27；组织管理者与管理员范围不变。
+> 普通成员任务范围为本人发布或当前负责。管理员或本组织管理者可经 `/settings` 的 `product-role` 操作设置产品员和助理。`/api/tasks`、任务时间线、评论读取和 `/api/dashboard` 共用助理任务的只读范围，见 `ACCOUNTS_AND_ORGS.md` §31。
 
 补充规则：
 

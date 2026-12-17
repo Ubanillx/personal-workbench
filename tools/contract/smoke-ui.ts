@@ -6,6 +6,7 @@ import ExcelJS from "exceljs";
 import dayjs from "dayjs";
 import { DatabaseSync } from "node:sqlite";
 import { findFreePort, startServer } from "./runner";
+import { workVisibilityCases } from "./cases";
 
 /**
  * SSR 冒烟测试：不开浏览器也能验证"登录 → 外壳 → 各页面数据"整条链路。
@@ -726,6 +727,39 @@ async function main(): Promise<void> {
       memberA2SeesOthersReport,
       memberA2SeesOthersReport ? undefined : "没渲染出夹具里成员甲的那份周报",
     );
+
+    if (fixture) {
+      check("组织管理者可设为产品员", managerSettingsHtml.includes("设为产品员"));
+      const saveProduct = async (role: string, assistantIds: string[]) => {
+        const result = await fetch(base + "/settings", {
+          method: "POST",
+          headers: { cookie: manager.cookie, "content-type": "application/json" },
+          body: JSON.stringify({ intent: "product-role", orgId: IDS.orgAlpha, memberId: IDS.userMemberA, role, assistantIds }),
+        });
+        return (await result.text()).includes(role === "product" ? "产品员权限已保存" : "已设为普通用户");
+      };
+      check("跨组织助理被拒绝", !(await saveProduct("product", [IDS.userMemberB])));
+      check(
+        "产品员可暂不设置助理",
+        (await saveProduct("product", [])) && !(await pageHtml("/tasks", member.cookie)).includes("成员乙的任务"),
+      );
+      for (const phase of ["granted", "revoked"] as const) {
+        const granted = phase === "granted";
+        check("产品员角色 " + phase, await saveProduct(granted ? "product" : "member", [IDS.userMemberA2]));
+        const products = await pageHtml("/settings?role=product", manager.cookie);
+        check("成员列表按产品员筛选 " + phase, products.includes("设置产品员和助理") === granted);
+        const html = await pageHtml("/tasks?assignee=" + IDS.userMemberA2, member.cookie);
+        check("按负责人查看授权任务且排除私密任务 " + phase, html.includes("成员乙的任务") === granted && !html.includes(privateTitle));
+        for (const probe of workVisibilityCases) {
+          const response = await fetch(base + probe.path, {
+            method: probe.method,
+            headers: { cookie: member.cookie, "content-type": "application/json" },
+            ...(probe.method === "GET" ? {} : { body: JSON.stringify({ title: "禁止代改", progress: 50, content: "禁止代评" }) }),
+          });
+          check([phase, probe.method, probe.path].join(" "), response.status === probe[phase], "status=" + response.status);
+        }
+      }
+    }
 
     // 周报上传入口按身份出现/隐藏，且上传表单里不再有「归属人」（D-46）
     const adminReportsHtml = await pageHtml("/reports", cookie);

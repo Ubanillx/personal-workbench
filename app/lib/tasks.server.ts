@@ -12,7 +12,7 @@ import { canViewTask, taskVisibilityClauses } from "./task-visibility.server";
  *
  * 设计见 docs/harness/ACCOUNTS_AND_ORGS.md §14 与 §23（D-54）：
  * - `tasks` 有 `org_id`，所有查询都必须带组织条件，条件由 `visibilityClauses` 统一产出；
- * - admin 看全部组织；manager 看本组织全部非私密任务；member 仅看本人发布或当前负责的任务；
+ * - admin 看全部组织；manager 看本组织全部非私密任务；member 看本人发布、负责及授权成员负责的非私密任务；
  * - 私密任务（`is_private=1`）只有三类人可见：**发布人（`created_by`）、负责人（`owner_id`）、全局管理员**，
  *   组织管理者不因管理员身份自动获得他人的私密任务；
  * - 按 id 取单条资源时先取 `org_id` 再用 `assertOrgAccess` 判定（见 app/lib/task-service.server.ts）。
@@ -79,7 +79,7 @@ export function canManageTasks(user: User): boolean {
  * 这样"漏加组织过滤"只可能发生在这一处，而不是散落在每个查询里。
  * - admin：全部组织（私密任务也全部可见）；
  * - manager：本组织非私密任务 + 本人发布/负责的私密任务；
- * - member：本组织本人发布或当前负责的任务，不因非私密而扩大范围；
+ * - member：本人发布或当前负责的任务，以及授权成员负责的非私密任务；
  * - 未加入组织的账号（orgId 为 NULL，D-24）：不落在任何组织范围内，一条都看不到。
  *
  * 私密任务的三个可见条件与 `canView` 逐条对应：改这里必须同步改 `canView`，
@@ -311,7 +311,7 @@ export function findTaskWithOrg(database: Db, id: string): { task: TaskView; org
  * 单条任务对某人是否可见（组织边界由调用方先用 assertOrgAccess 判定，§14.2）。
  *
  * D-54 起私密任务只有三类人可见，**组织管理者身份不再自动带来看他人的私密任务的权限**：
- * 普通成员对非私密任务也必须是发布人或当前负责人；管理者的非私密范围保持不变。
+ * 普通成员还可查看明确授权的人员当前负责的非私密任务。
  */
 export function canView(t: TaskView, user: User): boolean {
   return canViewTask(t, user);

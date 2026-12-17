@@ -286,3 +286,7 @@ P2 起 `sessionUser` 用成员表覆盖当前组织与角色（`POST /api/sessio
 ## 039 列表读取性能
 
 新增 `idx_tasks_active_updated` 和 `idx_notes_owner_updated`，支持按归档状态或笔记归属人筛选后按更新时间读取。仅增加索引，不更改记录、可见范围或已有迁移。
+
+## 042–044 产品员权限
+
+042 建立 `work_visibility(org_id, viewer_id, subject_id)`，将同组织的产品员与助理关联。043 为早期 033 缺少 `ended_at` 的成员表补列。044 添加 `organization_memberships.is_product`，原有查看人按组织转为产品员。产品员的基础角色为 `member`，可暂时没有助理。退组或切换角色时清理关联，停用账号时解除助理关系。

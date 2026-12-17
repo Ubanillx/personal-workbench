@@ -183,7 +183,7 @@ export async function loader({ request }: { request: Request }) {
       ? []
       : listMemberships(user.id)
           .filter((row) => row.endedAt === null && row.orgStatus === "active")
-          .map((row) => ({ orgId: row.orgId, orgName: row.orgName, role: row.role }));
+          .map((row) => ({ orgId: row.orgId, orgName: row.orgName, role: row.isProduct ? "product" : row.role }));
   return { user: user as SessionUser, notifications: unread, memberships };
 }
 
@@ -335,7 +335,9 @@ function AuthenticatedShell({
               </Button>
             </Dropdown>
             <span className="account-details">
-              <Tag color={ROLE_COLOR[user.role]}>{ROLE_LABEL[user.role]}</Tag>
+              <Tag color={ROLE_COLOR[user.role]}>
+                {memberships.some((m) => m.orgId === user.orgId && m.role === "product") ? "产品员" : ROLE_LABEL[user.role]}
+              </Tag>
             </span>
             <form method="post" action="/logout">
               <Button color="default" variant="text" icon={<LogoutOutlined />} htmlType="submit">
