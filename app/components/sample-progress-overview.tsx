@@ -1,6 +1,7 @@
 import { Flex, Progress, Tag, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import type { samplesPage } from "../lib/sample-tracking/store.server";
+import { SampleImageThumb } from "./sample-image";
 import { TrackingOverview } from "./tracking-overview";
 
 type SamplePage = ReturnType<typeof samplesPage>;
@@ -12,13 +13,16 @@ export function SampleProgressOverview({ page }: { page: SamplePage }) {
     {
       title: "货号",
       key: "itemNo",
-      width: 180,
+      width: 240,
       render: (_value, sample) => (
-        <Flex vertical align="start" gap={4}>
-          <Typography.Link href={`/samples?sample=${sample.id}`}>{sample.itemNo}</Typography.Link>
-          <Tag color={sample.linkedOrderCount ? "blue" : "default"}>
-            {sample.linkedOrderCount ? `${sample.linkedOrderCount} 单` : "未关联"}
-          </Tag>
+        <Flex align="center" gap={10}>
+          <SampleImageThumb value={sample.imageUrl} alt={sample.itemNo} />
+          <Flex vertical align="start" gap={4}>
+            <Typography.Link href={`/samples?sample=${sample.id}`}>{sample.itemNo}</Typography.Link>
+            <Tag color={sample.linkedOrderCount ? "blue" : "default"}>
+              {sample.linkedOrderCount ? `${sample.linkedOrderCount} 单` : "未关联"}
+            </Tag>
+          </Flex>
         </Flex>
       ),
     },

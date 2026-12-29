@@ -352,6 +352,7 @@ export function samplesPage(user: User, filters: SampleFilters, paging: Paging) 
   const summaries = mapSampleRows(found, user).map((sample) => ({
     id: sample.id,
     itemNo: sample.itemNo,
+    imageUrl: sample.imageUrl,
     linkedOrderCount: sample.linkedOrderCount,
     sampleType: sample.sampleType,
     designer: sample.designer,
@@ -377,6 +378,12 @@ export type SampleCreateInput = {
   requiredSampleDate?: string | null;
 };
 
+function validSampleDate(value: string | null | undefined): boolean {
+  return !value || (/^\d{4}-\d{2}-\d{2}$/u.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime()));
+}
+
+const emptyToNull = (value: string | null | undefined): string | null => (value ? value.trim() || null : null);
+
 /** 产品部手动新建样品：建样品 + 11 个待跟进节点，并按货号和工厂补齐已有订单关联 */
 export function createSample(user: User, input: SampleCreateInput): SampleResult<{ id: string; itemNo: string }> {
   if (isLeadershipUser(user)) return sampleFail("FORBIDDEN", "领导组只读，不能新建样品", 403);
@@ -390,9 +397,7 @@ export function createSample(user: User, input: SampleCreateInput): SampleResult
 
   const itemNo = input.itemNo.trim();
   if (!itemNo) return sampleFail("VALIDATION_ERROR", "货号不能为空", 400);
-  const validDate = (value: string | null | undefined): boolean =>
-    !value || (/^\d{4}-\d{2}-\d{2}$/u.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime()));
-  if (!validDate(input.plannedSampleDate) || !validDate(input.requiredSampleDate)) {
+  if (!validSampleDate(input.plannedSampleDate) || !validSampleDate(input.requiredSampleDate)) {
     return sampleFail("VALIDATION_ERROR", "日期格式应为 YYYY-MM-DD", 400);
   }
   const exists = one<{ id: string }>(
@@ -449,6 +454,88 @@ export function createSample(user: User, input: SampleCreateInput): SampleResult
     return sampleOk({ id, itemNo });
   } catch (error) {
     database.exec("ROLLBACK TO sample_create; RELEASE sample_create");
+    throw error;
+  }
+}
+
+export type SampleUpdateInput = {
+  orgId?: string;
+  itemNo: string;
+  sampleType?: string;
+  designer?: string;
+  imageUrl?: string;
+  factory?: string;
+  color?: string;
+  plannedSampleDate?: string | null;
+  requiredSampleDate?: string | null;
+};
+
+/** 修改样品基础信息：改货号 / 工厂会重建自动订单关联，改到样日期会重算节点估算截止日；admin 可调整所属组织 */
+export function updateSample(
+  user: User,
+  sampleId: string,
+  input: SampleUpdateInput,
+): SampleResult<{ sampleId: string; updated: true; itemNo: string }> {
+  if (isLeadershipUser(user)) return sampleFail("FORBIDDEN", "领导组只读，不能修改样品资料", 403);
+  const scope = sampleVisibilityClause(user);
+  const current = one<{ orgId: string }>(
+    db(),
+    `SELECT s.org_id AS orgId FROM sample_products s WHERE s.id=? AND ${scope.clause}`,
+    sampleId,
+    ...scope.params,
+  );
+  if (!current) return sampleFail("NOT_FOUND", "未找到该样品", 404);
+  if (!canEditSample(user, String(current.orgId))) return sampleFail("FORBIDDEN", "只有产品部本组织成员可以修改样品资料", 403);
+
+  const orgId = user.role === "admin" ? (input.orgId ?? "").trim() || String(current.orgId) : String(current.orgId);
+  if (orgId !== String(current.orgId)) {
+    const org = one<{ id: string; status: string }>(db(), "SELECT id,status FROM organizations WHERE id=?", orgId);
+    if (!org || org.status !== "active") return sampleFail("VALIDATION_ERROR", "组织不存在或已解散", 400);
+  }
+
+  const itemNo = input.itemNo.trim();
+  if (!itemNo) return sampleFail("VALIDATION_ERROR", "货号不能为空", 400);
+  const plannedSampleDate = emptyToNull(input.plannedSampleDate);
+  const requiredSampleDate = emptyToNull(input.requiredSampleDate);
+  if (!validSampleDate(plannedSampleDate) || !validSampleDate(requiredSampleDate)) {
+    return sampleFail("VALIDATION_ERROR", "日期格式应为 YYYY-MM-DD", 400);
+  }
+  const factory = (input.factory ?? "").trim();
+  const duplicate = one<{ id: string }>(
+    db(),
+    "SELECT id FROM sample_products WHERE org_id=? AND item_no=? AND factory=? AND id<>?",
+    orgId,
+    itemNo,
+    factory,
+    sampleId,
+  );
+  if (duplicate) return sampleFail("ITEM_EXISTS", `货号「${itemNo}」在该工厂的样品已存在，请直接编辑该样品`, 400);
+
+  const database = db();
+  database.exec("SAVEPOINT sample_update");
+  try {
+    run(
+      database,
+      `UPDATE sample_products SET org_id=?, item_no=?, sample_type=?, designer=?, image_url=?, factory=?, color=?,
+              planned_sample_date=?, required_sample_date=?, updated_at=? WHERE id=?`,
+      orgId,
+      itemNo,
+      (input.sampleType ?? "").trim(),
+      (input.designer ?? "").trim(),
+      (input.imageUrl ?? "").trim(),
+      factory,
+      (input.color ?? "").trim(),
+      plannedSampleDate,
+      requiredSampleDate,
+      now(),
+      sampleId,
+    );
+    recomputeAnchorDue(database, sampleId);
+    syncOrderLinksForSample(database, sampleId, itemNo);
+    database.exec("RELEASE sample_update");
+    return sampleOk({ sampleId, updated: true, itemNo });
+  } catch (error) {
+    database.exec("ROLLBACK TO sample_update; RELEASE sample_update");
     throw error;
   }
 }
