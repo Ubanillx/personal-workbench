@@ -320,3 +320,61 @@ test("优先级全量排序后分页，同级更新时间/ID 稳定，角色默�
   const stored = (await api<Task[]>("memberA", "/api/tasks")).body.data;
   for (const task of tasks) assert.equal(stored.find((item) => item.id === task.id)?.priority, task.priority, "排序不修改等级");
 });
+
+test("产品员自主维护、独享与共享切换、限定改派和发布人验收", async () => {
+  const orgId = IDS.orgAlpha;
+  const owner = IDS.userMemberA2;
+  const other = IDS.userMustChange;
+  const member = IDS.userMemberA;
+  const save = async (role: string, previous: string[], assistantIds: string[], extra = {}) => {
+    const response = await fetch(base + "/tasks", {
+      method: "POST",
+      headers: { cookie: cookies[role] ?? "", "content-type": "application/json" },
+      body: JSON.stringify({ intent: "my-assistants", orgId, previous, assistantIds, ...extra }),
+    });
+    return (await response.text()).includes("我的助理已保存");
+  };
+  const links = () =>
+    database
+      .prepare("SELECT subject_id FROM work_visibility WHERE org_id=? AND viewer_id=? ORDER BY subject_id")
+      .all(orgId, member)
+      .map((row) => row.subject_id);
+  assert.equal(await save("memberA", [], [owner]), false);
+  database.prepare("UPDATE organization_memberships SET is_product=1 WHERE user_id=? AND org_id=?").run(member, orgId);
+  assert.equal(await save("memberA", [], [owner], { role: "manager" }), false);
+  assert.equal(await save("memberA", [], [owner], { memberId: IDS.userManagerA }), false);
+  assert.ok(await save("memberA", [], [owner, other, owner]));
+  assert.equal(await save("memberA", [], [other]), false);
+  assert.equal(await save("memberA", [owner, other], [other, IDS.userMemberB]), false);
+  assert.deepEqual(links(), [owner, other].toSorted());
+  const external = await create("managerA", "独享只读", { ownerId: owner });
+  const privateTask = await create("managerA", "仅参与者", { ownerId: owner, isPrivate: true });
+  const own = await create("memberA", "分派核验", { ownerId: owner });
+  assert.equal(own.ownerId, owner);
+  const path = "/api/tasks/" + own.id;
+  const verifyScope = async (exclusive: boolean) => {
+    const visible = (await api<Task[]>("memberA", "/api/tasks")).body.data.map((task) => task.id);
+    assert.equal(visible.includes(external.id), exclusive);
+    assert.ok(visible.includes(own.id));
+    assert.ok(!visible.includes(privateTask.id));
+    assert.equal((await api("memberA", "/api/tasks/" + external.id + "/comments")).status, exclusive ? 200 : 403);
+  };
+  await verifyScope(true);
+  assert.ok(await save("managerA", [], [owner]));
+  await verifyScope(false);
+  assert.ok(await save("managerA", [owner], []));
+  await verifyScope(true);
+  assert.equal((await api("memberA", path, "PATCH", { ownerId: other })).status, 200);
+  assert.equal((await api("memberA", path, "PATCH", { ownerId: owner })).status, 200);
+  assert.equal((await api("memberA2", path + "/progress", "POST", { progress: 100 })).status, 200);
+  assert.equal((await api("memberA", path, "PATCH", { ownerId: other })).status, 403);
+  assert.equal((await api("memberA2", path + "/approve", "POST", {})).status, 403);
+  assert.equal((await api("memberA", path + "/return", "POST", { note: "补充数据" })).status, 200);
+  assert.equal((await api("memberA2", path + "/progress", "POST", { progress: 100 })).status, 200);
+  assert.ok(await save("memberA", [owner, other], []));
+  assert.equal((await api("memberA", "/api/tasks", "POST", { title: "已解除", ownerId: owner })).status, 403);
+  assert.equal((await api("memberA", path + "/approve", "POST", {})).status, 200);
+  const history = database.prepare("SELECT created_by,owner_id,status,progress FROM tasks WHERE id=?").get(own.id);
+  assert.deepEqual({ ...history }, { created_by: member, owner_id: owner, status: "completed", progress: 100 });
+  assert.equal((await create("memberA", "暂无助理")).ownerId, member);
+});

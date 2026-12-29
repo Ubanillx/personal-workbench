@@ -16,6 +16,8 @@ export const workVisibilityCases = [
   { path: `/api/tasks/${IDS.taskOfA2}/comments`, method: "POST", granted: 403, revoked: 403 },
   { path: `/api/tasks/${IDS.taskOfA2}/progress`, method: "POST", granted: 403, revoked: 403 },
   { path: `/api/tasks/${IDS.taskOfA2}`, method: "PATCH", granted: 403, revoked: 403 },
+  { path: `/api/tasks/${IDS.taskOfA2}/approve`, method: "POST", granted: 403, revoked: 403 },
+  { path: `/api/tasks/${IDS.taskOfA2}/return`, method: "POST", granted: 403, revoked: 403 },
   { path: `/api/tasks/${IDS.taskOfB}/activity`, method: "GET", granted: 404, revoked: 404 },
 ] as const;
 export type Method = "GET" | "POST" | "PATCH" | "DELETE";

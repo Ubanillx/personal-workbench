@@ -165,7 +165,7 @@ export async function loader({ request }: { request: Request }) {
     orgRows,
     current,
     members: members as unknown as Paged<MemberRow>,
-    productMembers: tab === "members" && current?.status === "active" ? productMembers(current.id) : [],
+    productMembers: tab === "members" && current?.status === "active" ? productMembers(user, current.id) : [],
     candidates,
     pending,
     history,
@@ -207,8 +207,10 @@ export async function action({ request }: { request: Request }): Promise<ActionR
   switch (intent) {
     case "product-role": {
       if (payload.orgId !== orgId) return { error: "当前组织已变化，请刷新后重试" };
-      const error = setProductRole(user, orgId, memberId, payload.role, payload.assistantIds);
-      return error ? { error } : { ok: true, notice: payload.role === "product" ? "产品员权限已保存" : "已设为普通用户" };
+      const error = setProductRole(user, orgId, memberId, payload.role, payload.assistantIds, payload.previous, payload.previousProduct);
+      return error
+        ? { error }
+        : { ok: true, notice: payload.role === "product" ? "产品员权限已保存" : payload.manager ? "经理助理名单已保存" : "已设为普通用户" };
     }
     case "create":
       // 统一门禁只到 manager，建组织必须再确认是管理员

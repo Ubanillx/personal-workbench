@@ -84,17 +84,17 @@ import {
   savePersonalTask,
   saveTaskDimension,
 } from "../lib/task-dimensions.server";
-import { db } from "../lib/db.server";
+import { db, rows as queryRows } from "../lib/db.server";
 import { dimensionTones } from "../lib/dimension-tones";
 import { orderDatesFromDescription } from "../lib/order-rules";
 import { listOrderRules } from "../lib/order-rules.server";
 import { readPayload } from "../lib/form.server";
-import { listMembers, listOrganizations, taskAssigneeCandidates, type AccountOption } from "../lib/organization.server";
+import { listOrganizations, taskAssigneeCandidates, type AccountOption } from "../lib/organization.server";
 import { pagingOf, sortOf, type Paged } from "../lib/paging";
 import { sortableKeys } from "../lib/paging.server";
 import { assertOrgAccess } from "../lib/session.server";
-import { canCommentTask, canEditTask, canReviewTask } from "../lib/task-permissions";
-import { assistantIds } from "../lib/product-role.server";
+import { canCommentTask, canEditTask, canReviewTask, canReassignTask } from "../lib/task-permissions";
+import { myAssistants, saveMyAssistants } from "../lib/product-role.server";
 import {
   addComment,
   approveTask,
@@ -138,6 +138,7 @@ type TaskRow = {
   ownerId: string | null;
   ownerName?: string;
   createdBy: string;
+  publisher?: string;
   archivedAt: string | null;
   isPrivate: boolean;
   createdAt: string;
@@ -162,7 +163,15 @@ type ActivityRow = {
 };
 /** 指派下拉的候选：admin 是全部账号，manager 是本组织成员加全局管理员 */
 type Member = AccountOption;
-type Me = { id: string; name: string; role: UserRole; orgId: string | null; orgName: string | null };
+type Me = {
+  isProduct: boolean;
+  assistantIds: string[];
+  id: string;
+  name: string;
+  role: UserRole;
+  orgId: string | null;
+  orgName: string | null;
+};
 type OrgOption = { id: string; name: string; status: string };
 type TaskFormValues = {
   title?: string;
@@ -273,7 +282,7 @@ export async function loader({ request }: { request: Request }) {
   const database = db();
   notifyOverdueTasks(database);
   const canManage = canManageTasks(user);
-  const supervised = new Set(assistantIds(user));
+  const assistants = myAssistants(user);
   const includeArchived = canManage && url.searchParams.get("archived") === "1";
   const status = url.searchParams.get("status") ?? undefined;
   const assignee = url.searchParams.get("assignee") ?? undefined;
@@ -338,6 +347,16 @@ export async function loader({ request }: { request: Request }) {
    */
   const dimensions = listTaskDimensions(user);
   const boardTasks = checklist ? visibleAll(database, user, filters, sort) : [];
+  // 在本页可见的任务范围内批量取发布人，兼容无关联账号的历史记录。
+  const displayed: TaskRow[] = [...page.rows, ...boardTasks, ...(selected ? [selected] : [])];
+  const publishers = new Map(
+    queryRows<{ id: string; name: string }>(
+      database,
+      "SELECT id,name FROM users WHERE id IN (SELECT value FROM json_each(?))",
+      JSON.stringify([...new Set(displayed.map((task) => task.createdBy))]),
+    ).map((row) => [row.id, row.name]),
+  );
+  for (const task of displayed) task.publisher = publishers.get(task.createdBy) ?? "历史账号";
   const personal = personalTaskStates(user, [
     ...new Set([...page.rows.map((task) => task.id), ...boardTasks.map((task) => task.id), ...(selected ? [selected.id] : [])]),
   ]);
@@ -365,7 +384,16 @@ export async function loader({ request }: { request: Request }) {
     return [overviewFilters, pagingOf(params, 20)] as const;
   };
   return {
-    user: user as Me,
+    user: {
+      id: user.id,
+      name: user.name,
+      role: user.role,
+      orgId: user.orgId,
+      orgName: user.orgName,
+      isProduct: assistants?.isProduct ?? false,
+      assistantIds: assistants?.ids ?? [],
+    } satisfies Me,
+    assistants,
     canManage,
     tasks: page,
     dimensions,
@@ -397,13 +425,8 @@ export async function loader({ request }: { request: Request }) {
       name: item.name,
       status: String(item.status),
     })) as OrgOption[],
-    members: taskAssigneeCandidates(user),
-    supervised:
-      supervised.size && user.orgId
-        ? listMembers(user.orgId)
-            .filter((m) => supervised.has(String(m.id)))
-            .map((m) => ({ value: String(m.id), label: String(m.name) }))
-        : [],
+    members: canManage ? taskAssigneeCandidates(user) : [],
+    supervised: assistants?.candidates.filter((m) => assistants.ids.includes(m.value)) ?? [],
   };
 }
 
@@ -418,6 +441,11 @@ export async function action({ request }: { request: Request }): Promise<ActionR
   const intent = String(payload.intent ?? "");
   const taskId = String(payload.taskId ?? "");
   const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : [];
+
+  if (intent === "my-assistants") {
+    const error = saveMyAssistants(user, payload);
+    return error ? { error } : { ok: true, notice: "我的助理已保存" };
+  }
 
   if (intent.startsWith("bulk-")) {
     if (!ids.length) return { error: "请先选择任务" };
@@ -492,6 +520,8 @@ export default function TasksRoute(): React.ReactElement {
   const [editForm] = Form.useForm<TaskFormValues>();
   const [reassignForm] = Form.useForm<ReassignFormValues>();
   const [createOpen, setCreateOpen] = useState(false);
+  const [assistantForm] = Form.useForm<{ assistantIds: string[] }>();
+  const [editingAssistants, setEditingAssistants] = useState<typeof data.assistants>(null);
   const [dimensionsOpen, setDimensionsOpen] = useState(false);
   const [dimensionTarget, setDimensionTarget] = useState<DimensionTarget | null>(null);
   // 编辑 / 改派对象直接存整行数据（与 notes / todos / files 一致）：抽屉能立刻打开并回填，
@@ -518,6 +548,7 @@ export default function TasksRoute(): React.ReactElement {
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
 
   const { error } = useCrudFeedback(actionData, () => {
+    setEditingAssistants(null);
     setCreateOpen(false);
     setEditingTask(null);
     setReassigningTask(null);
@@ -646,10 +677,10 @@ export default function TasksRoute(): React.ReactElement {
           canManage
             ? "查看权限范围内的组织任务，可切换优先级排序。"
             : data.supervised.length
-              ? `除本人任务外，还可只读查看 ${data.supervised.map((m) => m.label).join("、")} 负责的非私密任务。`
+              ? "可查看独享助理的非私密任务。共享助理的任务仅显示本人发布或负责的部分。"
               : "仅显示本组织内我发布或当前负责的任务，默认高优先级在前。"
         }
-        help="普通成员可查看本人发布或负责的任务。产品员还可查看自己助理负责的非私密任务。组织管理者可查看本组织非私密任务，私密任务仅发布人、负责人与全局管理员可见。普通成员默认按 P0 → P1 → P2 排序，同优先级最近更新在前。负责人只能汇报本人任务的进度，进度到 100% 后由发布任务的组织管理者通过或退回验收，管理员只作应急兜底。时间范围按最近更新时间筛选，统计与当前列表一致。企微导入的目标组织默认跟随下面的组织筛选器。"
+        help="普通成员可查看本人发布或负责的任务。产品员还可查看独享助理负责的非私密任务。组织管理者可查看本组织非私密任务，私密任务仅发布人、负责人与全局管理员可见。普通成员默认按 P0 → P1 → P2 排序，同优先级最近更新在前。负责人只能汇报本人任务的进度，进度到 100% 后由发布任务的经理或产品员通过或退回验收，管理员只作应急兜底。时间范围按最近更新时间筛选，统计与当前列表一致。企微导入的目标组织默认跟随下面的组织筛选器。"
         extra={
           <>
             <Button icon={<ProfileOutlined />} onClick={() => setOrderTrackingOpen(true)}>
@@ -664,10 +695,23 @@ export default function TasksRoute(): React.ReactElement {
             <Button icon={<SettingOutlined />} onClick={() => setDimensionsOpen(true)}>
               管理维度
             </Button>
+            {data.assistants && (
+              <Button icon={<UserSwitchOutlined />} onClick={() => setEditingAssistants(data.assistants)}>
+                我的助理（{data.supervised.length}）
+              </Button>
+            )}
             <Tooltip title="刷新任务">
               <Button icon={<ReloadOutlined />} aria-label="刷新任务" onClick={() => revalidator.revalidate()} loading={busy} />
             </Tooltip>
-            <Button color="primary" variant="solid" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+            <Button
+              color="primary"
+              variant="solid"
+              icon={<PlusOutlined />}
+              onClick={() => {
+                if (data.assistants) void revalidator.revalidate();
+                setCreateOpen(true);
+              }}
+            >
               新建任务
             </Button>
           </>
@@ -676,6 +720,69 @@ export default function TasksRoute(): React.ReactElement {
 
       {error ? <Alert type="error" showIcon title={error} /> : null}
       {list.get("task") && !selectedTask ? <Alert type="warning" showIcon title="该任务不存在，或你没有查看权限" /> : null}
+      {editingAssistants && editingAssistants.orgId === me.orgId && data.assistants && (
+        <FormDrawer
+          open
+          title={me.orgName + " · 我的助理"}
+          form={assistantForm}
+          formKey={editingAssistants.orgId}
+          submitting={busy}
+          error={error}
+          okText="保存名单"
+          initialValues={{ assistantIds: editingAssistants.ids }}
+          onCancel={() => setEditingAssistants(null)}
+          onFinish={(values) =>
+            post({
+              intent: "my-assistants",
+              orgId: editingAssistants.orgId,
+              previous: editingAssistants.ids,
+              assistantIds: values.assistantIds ?? [],
+            })
+          }
+        >
+          <Form.Item name="assistantIds" label="我的助理" extra="可搜索本组织普通成员。移除后，已发布任务保留原负责人和进度。">
+            <Select
+              mode="multiple"
+              allowClear
+              showSearch={{ optionFilterProp: "label" }}
+              placeholder="按姓名或账号搜索，可留空"
+              options={data.assistants.candidates}
+            />
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate>
+            {() => {
+              const chosen = assistantForm.getFieldValue("assistantIds") ?? [];
+              const changes = data.assistants?.candidates.filter(
+                (m) => chosen.includes(m.value) !== editingAssistants.ids.includes(m.value),
+              );
+              return (
+                <Flex gap="small" wrap>
+                  {changes?.map((m) => (
+                    <Tag key={m.value} color={chosen.includes(m.value) ? "green" : "orange"}>
+                      {chosen.includes(m.value) ? "新增" : "移除"} {m.label}
+                    </Tag>
+                  ))}
+                </Flex>
+              );
+            }}
+          </Form.Item>
+        </FormDrawer>
+      )}
+      {data.supervised.length > 0 && (
+        <Flex align="center" gap="small" wrap>
+          <Typography.Text type="secondary">我的助理</Typography.Text>
+          {data.supervised.map((m) => (
+            <Button
+              key={m.value}
+              size="small"
+              onClick={() => list.patch({ source: null, assignee: data.assignee === m.value ? null : m.value })}
+              type={data.assignee === m.value ? "primary" : "default"}
+            >
+              {m.label}
+            </Button>
+          ))}
+        </Flex>
+      )}
 
       <Tabs
         activeKey={taskSource}
@@ -744,7 +851,9 @@ export default function TasksRoute(): React.ReactElement {
                     { value: "mine", label: "我负责的" },
                     ...data.supervised,
                     { value: "unassigned", label: "未分配" },
-                    ...data.members.filter((member) => member.isActive).map((member) => ({ value: member.id, label: memberLabel(member) })),
+                    ...data.members
+                      .filter((member) => canManage && member.isActive && !me.assistantIds.includes(member.id))
+                      .map((member) => ({ value: member.id, label: memberLabel(member) })),
                   ]}
                   onChange={(value: string) => list.patch({ assignee: value === "all" ? null : value })}
                 />
@@ -943,7 +1052,7 @@ export default function TasksRoute(): React.ReactElement {
       )}
 
       {/* 表单抽屉（编辑 / 改派）开着时不挂详情抽屉：两个同侧抽屉叠在一起会互相盖住，也让层级变得不可预期 */}
-      {selectedTask && !editingTask && !reassigningTask && !importOpen && !orderImportOpen && !dimensionsOpen ? (
+      {selectedTask && !editingAssistants && !editingTask && !reassigningTask && !importOpen && !orderImportOpen && !dimensionsOpen ? (
         <TaskDetailDrawer
           task={selectedTask}
           activity={data.activity}
@@ -1002,10 +1111,9 @@ export default function TasksRoute(): React.ReactElement {
             description: values.description ?? "",
             priority: values.priority ?? editingTask.priority,
             dueDate: values.dueDate ? values.dueDate.format("YYYY-MM-DD") : null,
-            // 负责人/私密/组织是管理字段：普通成员只改自己创建任务的元信息
-            ...(canManage ? { isPrivate: Boolean(values.isPrivate) } : {}),
-            // 负责人：与列表的「负责人」列对应（改派抽屉仍在，是同一件事的快捷入口）
-            ...(canManage ? { ownerId: values.ownerId || "unassigned" } : {}),
+            ...(canManage && canReassignTask(me, editingTask, me.assistantIds)
+              ? { isPrivate: Boolean(values.isPrivate), ownerId: values.ownerId || "unassigned" }
+              : {}),
             // 所属组织：与列表的「组织」列对应，只有管理员能改（组织管理者提交了服务端也会拒）
             ...(isAdmin ? { orgId: values.orgId ?? "" } : {}),
           });
@@ -1036,7 +1144,7 @@ export default function TasksRoute(): React.ReactElement {
             <Select options={editableOrganizations} />
           </Form.Item>
         ) : null}
-        {canManage ? (
+        {canManage && editingTask && canReassignTask(me, editingTask, me.assistantIds) ? (
           <Form.Item name="ownerId" label="负责人" tooltip="直接改负责人等同于「改派」：会写入协作时间线，并通知原负责人与新负责人">
             <Select
               placeholder="未分配"
@@ -1051,7 +1159,7 @@ export default function TasksRoute(): React.ReactElement {
             />
           </Form.Item>
         ) : null}
-        {canManage ? (
+        {canManage && editingTask && canReassignTask(me, editingTask, me.assistantIds) ? (
           <Form.Item
             name="isPrivate"
             label="私密任务"
@@ -1067,6 +1175,7 @@ export default function TasksRoute(): React.ReactElement {
             column={2}
             items={[
               { key: "created", label: "创建时间", children: dayjs(editingTask.createdAt).format("YYYY-MM-DD HH:mm") },
+              { key: "publisher", label: "发布人", children: editingTask.publisher },
               { key: "updated", label: "最近更新", children: dayjs(editingTask.updatedAt).format("YYYY-MM-DD HH:mm") },
             ]}
           />
@@ -1094,10 +1203,14 @@ export default function TasksRoute(): React.ReactElement {
         <Form.Item name="ownerId" label="负责人（改派会通知原负责人与新负责人）">
           <Select
             showSearch={{ optionFilterProp: "label" }}
-            options={[
-              { value: "", label: "未分配" },
-              ...taskMembers.filter((member) => member.isActive).map((member) => ({ value: member.id, label: memberLabel(member) })),
-            ]}
+            options={
+              canManage
+                ? [
+                    { value: "", label: "未分配" },
+                    ...taskMembers.filter((member) => member.isActive).map((member) => ({ value: member.id, label: memberLabel(member) })),
+                  ]
+                : data.supervised
+            }
           />
         </Form.Item>
       </FormDrawer>
@@ -1188,6 +1301,7 @@ function sameBoardItem(prev: BoardItemProps, next: BoardItemProps): boolean {
     a.status === b.status &&
     a.progress === b.progress &&
     a.ownerName === b.ownerName &&
+    a.publisher === b.publisher &&
     a.dueDate === b.dueDate &&
     prev.state?.handled === next.state?.handled &&
     prevIds.length === nextIds.length &&
@@ -1251,7 +1365,7 @@ const TaskBoardItem = memo(function TaskBoardItem({
         </Tag>
         <TaskStatusTag status={task.status} />
         <Typography.Text type="secondary" className="task-board-meta">
-          进度 {task.progress}% · {task.ownerName ?? "未分配"}
+          进度 {task.progress}% · {task.ownerName ?? "未分配"} · 发布人 {task.publisher}
           {task.dueDate ? ` · ${task.dueDate}` : ""}
         </Typography.Text>
       </Space>
@@ -1544,6 +1658,12 @@ const TaskTable = memo(function TaskTable({
         render: (_value, task) => task.ownerName ?? <Typography.Text type="secondary">未分配</Typography.Text>,
       },
       {
+        title: "发布人",
+        dataIndex: "publisher",
+        key: "publisher",
+        width: 125,
+      },
+      {
         title: "进度",
         dataIndex: "progress",
         key: "progress",
@@ -1589,13 +1709,11 @@ const TaskTable = memo(function TaskTable({
         key: "actions",
         // 图标动作按钮每个约 36px（`size="small"` + `variant="text"`），最多 8 个；
         // 普通成员只有「设置维度 + 详情」两个。
-        width: canManage ? 320 : 120,
+        width: canManage || me.isProduct ? 320 : 120,
         align: "right",
         ellipsis: false,
         render: (_value, task) => {
           const isOwner = task.ownerId === me.id;
-          // 验收权 = 发布任务的组织管理者，管理员只作应急兜底，且负责人不能自验收（D-58）：判据与服务端共用 `canReviewTask`，
-          // 不满足就**整块不渲染**——执行者不该看到一屏点不动的按钮，更不该有「自己验收自己」的入口
           const canReview = canReviewTask(me, task);
           const canReport = isOwner && !task.archivedAt && task.status !== "completed" && task.status !== "pending_review";
           const actions: RowAction[] = [
@@ -1612,7 +1730,6 @@ const TaskTable = memo(function TaskTable({
               onClick: () => openDetail(task),
             },
           ];
-          // 编辑权：管理角色，或任务发布人本人（普通成员只能改自己创建的任务；改派仍限管理角色）
           if (canEditTask(me, task)) {
             actions.push({
               key: "edit",
@@ -1623,7 +1740,7 @@ const TaskTable = memo(function TaskTable({
               onClick: () => openEdit(task),
             });
           }
-          if (canManage) {
+          if (canReassignTask(me, task, me.assistantIds)) {
             actions.push({
               key: "reassign",
               label: "改派",
@@ -1631,7 +1748,7 @@ const TaskTable = memo(function TaskTable({
               disabled: Boolean(task.archivedAt),
               onClick: () => openReassign(task),
             });
-            if (canSendReminder(task, me.id, today)) {
+            if (canManage && canSendReminder(task, me.id, today)) {
               actions.push({
                 key: "remind",
                 label: "手动提醒",
@@ -1808,7 +1925,7 @@ function CreateTaskDrawer({
       width={620}
       initialValues={{
         priority: "P1",
-        ownerId: "",
+        ownerId: canManage ? "" : data.user.id,
         // 与 /todos、/notes 一致：管理员建任务时的默认组织跟随页面上的组织筛选器（D-28 的接缝），
         // 否则在「贝塔组」筛选下新建，任务会落到第一个组织，建完就从当前列表里消失。
         orgId: data.org || activeOrganizations.at(0)?.id || "",
@@ -1825,6 +1942,9 @@ function CreateTaskDrawer({
           description: values.description ?? "",
           priority: values.priority ?? "P1",
           ownerId: values.ownerId || "unassigned",
+          ...(!isAdmin
+            ? { expectedOrgId: data.user.orgId, assistantAssignment: !canManage && !!values.ownerId && values.ownerId !== data.user.id }
+            : {}),
           dueDate: values.dueDate ? values.dueDate.format("YYYY-MM-DD") : null,
           isPrivate: Boolean(values.isPrivate),
           dimensionIds: values.dimensionIds ?? [],
@@ -1854,23 +1974,31 @@ function CreateTaskDrawer({
           <Select placeholder="请选择所属组织" options={activeOrganizations.map((org) => ({ value: org.id, label: org.name }))} />
         </Form.Item>
       ) : null}
-      {canManage ? (
+      {canManage || data.user.isProduct ? (
         <Flex gap="middle" wrap align="flex-end">
           <Form.Item name="ownerId" label="负责人" style={{ minWidth: 220, flex: 1 }}>
             <Select
               placeholder="未分配"
               showSearch={{ optionFilterProp: "label" }}
-              options={[
-                { value: "", label: "未分配" },
-                ...createAssigneePool
-                  .filter((member) => member.isActive)
-                  .map((member) => ({ value: member.id, label: memberLabel(member) })),
-              ]}
+              options={
+                canManage
+                  ? [
+                      { value: "", label: "未分配" },
+                      ...createAssigneePool
+                        .filter((member) => member.isActive)
+                        .map((member) => ({ value: member.id, label: memberLabel(member) })),
+                    ].toSorted(
+                      (a, b) => Number(data.user.assistantIds.includes(b.value)) - Number(data.user.assistantIds.includes(a.value)),
+                    )
+                  : [{ value: data.user.id, label: data.user.name + "（本人）" }, ...data.supervised]
+              }
             />
           </Form.Item>
-          <Form.Item name="isPrivate" label="私密任务" valuePropName="checked" tooltip="私密任务仅发布人、负责人与全局管理员可见">
-            <Checkbox>仅发布人、负责人与全局管理员可见</Checkbox>
-          </Form.Item>
+          {canManage && (
+            <Form.Item name="isPrivate" label="私密任务" valuePropName="checked" tooltip="私密任务仅发布人、负责人与全局管理员可见">
+              <Checkbox>仅发布人、负责人与全局管理员可见</Checkbox>
+            </Form.Item>
+          )}
         </Flex>
       ) : null}
     </FormDrawer>
@@ -1933,6 +2061,7 @@ function TaskDetailDrawer({
 
   const items: DescriptionsProps["items"] = [
     { key: "owner", label: "负责人", children: task.ownerName ?? "未分配" },
+    { key: "publisher", label: "发布人", children: task.publisher },
     {
       key: "status",
       label: "状态",
@@ -1985,7 +2114,7 @@ function TaskDetailDrawer({
                 编辑
               </Button>
             ) : null}
-            {canManage ? (
+            {canReassignTask(me, task, me.assistantIds) ? (
               <Button icon={<UserSwitchOutlined />} onClick={onReassign} disabled={busy}>
                 改派
               </Button>
@@ -2153,7 +2282,7 @@ function TaskDetailDrawer({
  * `tasks.patch.managerA.reject-progress`）。因此这里把「当前值」只读展示，把**当前允许的流转**平铺成按钮：
  * 列表上能看到的「状态」「进度」两列，在 CRUD 抽屉里都能看到、并且都有合法的修改入口。
  *
- * 「通过 / 退回」只在 `canReviewTask` 成立时渲染（D-58）：发布任务的组织管理者可以验收，
+ * 「通过 / 退回」只在 `canReviewTask` 成立时渲染（D-58）：发布任务的经理或产品员可以验收，
  * 管理员只作应急兜底，负责人不能验收自己的活。负责人到 100% 后由进度汇报动作自动进入待验收，不再渲染
  * 一个置灰的「提交验收」按钮。
  */
@@ -2172,7 +2301,6 @@ function TaskProgressPanel({
   const isOwner = task.ownerId === me.id;
   const canReport = isOwner && !task.archivedAt && task.status !== "completed" && task.status !== "pending_review";
   const pending = task.status === "pending_review";
-  // 验收权 = 发布任务的组织管理者，管理员只作应急兜底，且不是负责人（D-58）：与服务端共用同一判据
   const canReview = canReviewTask(me, task);
   return (
     <>
@@ -2191,9 +2319,7 @@ function TaskProgressPanel({
             ]}
           />
           <Progress percent={task.progress} status={task.status === "completed" ? "success" : "active"} />
-          <Typography.Text type="secondary">
-            状态由进度与验收驱动：负责人把进度汇报到 100% 后自动进入待验收，由任务发布的组织管理者验收通过即完成。
-          </Typography.Text>
+          <Typography.Text type="secondary">汇报到 100% 后，自己发布给自己的任务直接完成，其他任务交由发布人验收。</Typography.Text>
           {pending ? (
             <Typography.Text type="secondary">
               {/* 提示分三种，判据与服务端一致：① 该我验收；② 我是负责人不能自验收；③ 其余人等待发布人。 */}
@@ -2204,7 +2330,7 @@ function TaskProgressPanel({
                   : "已提交验收，等待任务发布人处理。"}
             </Typography.Text>
           ) : null}
-          {pending && canReview ? (
+          {pending && !task.archivedAt && canReview ? (
             <Space wrap size="small">
               <Button
                 color="primary"

@@ -49,6 +49,7 @@ import {
   STATE_FILTER_OPTIONS,
 } from "./constants";
 import type { Me, MemberRow, PostPayload } from "./types";
+import { AssistantOverview, type AssistantMember } from "./assistant-overview";
 
 /**
  * Tab1「组织与成员」——原 `/organization` 页的全部内容。
@@ -67,7 +68,7 @@ type Props = {
   current: Organization | null;
   /** 成员列表：服务端筛选 + 排序 + 分页的结果（页面只渲染当页） */
   members: Paged<MemberRow>;
-  productMembers: { id: string; name: string; username: string; isProduct: number; assistantIds: string[] }[];
+  productMembers: AssistantMember[];
   candidates: MemberRow[];
   pending: JoinRequest[];
   history: JoinRequest[];
@@ -100,7 +101,7 @@ export function OrgMembersTab({
   const [inviteForm] = AntdForm.useForm<{ accountId?: string }>();
   const [editOpen, setEditOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [product, setProduct] = useState<MemberRow | null>(null);
+  const [product, setProduct] = useState<AssistantMember | null>(null);
   const [productForm] = AntdForm.useForm<{ role: "product" | "member"; assistantIds: string[] }>();
   /**
    * 筛选条件放在 URL 上（与其它列表页同一套）：关键词 / 角色 / 状态都在**服务端**过滤，
@@ -181,7 +182,7 @@ export function OrgMembersTab({
       // 列筛选只作用于当前页，服务端分页下必然给出错误结果）
       render: (_value, member) => (
         <Tag color={member.isProduct ? "blue" : ROLE_COLOR[member.role]} variant="filled">
-          {member.isProduct ? "产品员" : ROLE_LABEL[member.role]}
+          {member.isProduct && member.role === "manager" ? "组织管理者兼产品员" : member.isProduct ? "产品员" : ROLE_LABEL[member.role]}
         </Tag>
       ),
     },
@@ -203,7 +204,16 @@ export function OrgMembersTab({
       align: "right",
       ellipsis: false,
       render: (_value, member) => {
-        if (member.id === me.id) return <Typography.Text type="secondary">当前登录账号</Typography.Text>;
+        const target = productMembers.find((m) => m.id === member.id);
+        if (member.id === me.id) {
+          return target && !archived ? (
+            <Button type="link" disabled={busy} onClick={() => setProduct(target)}>
+              设置兼任和助理
+            </Button>
+          ) : (
+            <Typography.Text type="secondary">当前登录账号</Typography.Text>
+          );
+        }
         const actions: RowAction[] = [
           {
             key: "role",
@@ -257,12 +267,12 @@ export function OrgMembersTab({
               }),
           },
         ];
-        if (member.role === "member" && member.isActive && !archived) {
+        if (target && !archived) {
           actions.unshift({
             key: "product",
-            label: member.isProduct ? "设置产品员和助理" : "设为产品员",
+            label: member.role === "manager" ? "设置兼任和助理" : member.isProduct ? "设置产品员和助理" : "设为产品员",
             icon: <TeamOutlined />,
-            onClick: () => setProduct(member),
+            onClick: () => setProduct(target),
           });
         }
         return <RowActions actions={actions} disabled={busy} />;
@@ -438,7 +448,7 @@ export function OrgMembersTab({
               ) : null}
             </Flex>
           </Card>
-
+          {!archived && <AssistantOverview members={productMembers} onEdit={setProduct} busy={busy} />}
           <Card
             variant="outlined"
             title={`成员列表（${members.total} 人）`}
@@ -560,12 +570,15 @@ export function OrgMembersTab({
       {product && product.orgId === current?.id && (
         <FormDrawer
           open
-          title={`${product.name} · 产品员权限`}
+          title={current?.name + " · " + product.name + " · 身份与助理"}
           form={productForm}
           formKey={product.id}
           submitting={busy}
           error={error}
-          initialValues={{ role: "product", assistantIds: productMembers.find((m) => m.id === product.id)?.assistantIds ?? [] }}
+          initialValues={{
+            role: product.role === "manager" && !product.isProduct ? "member" : "product",
+            assistantIds: product.assistantIds,
+          }}
           onCancel={() => setProduct(null)}
           onFinish={(values) =>
             post({
@@ -574,31 +587,42 @@ export function OrgMembersTab({
               orgId: product.orgId,
               role: values.role,
               assistantIds: values.assistantIds ?? [],
+              previous: product.assistantIds,
+              previousProduct: Boolean(product.isProduct),
+              manager: product.role === "manager",
             })
           }
         >
           <AntdForm.Item name="role" label="角色">
             <Select
               options={[
-                { value: "product", label: "产品员" },
-                { value: "member", label: "普通用户" },
+                { value: "product", label: product.role === "manager" ? "组织管理者兼产品员" : "产品员" },
+                { value: "member", label: product.role === "manager" ? "组织管理者" : "普通用户" },
               ]}
             />
           </AntdForm.Item>
           <AntdForm.Item noStyle shouldUpdate>
             {() =>
-              productForm.getFieldValue("role") === "product" && (
-                <AntdForm.Item name="assistantIds" label="负责的助理" extra="产品员可只读查看所选助理负责的非私密任务和进度。">
-                  <Select
-                    mode="multiple"
-                    allowClear
-                    placeholder="可多选，暂无助理可留空"
-                    showSearch={{ optionFilterProp: "label" }}
-                    options={productMembers
-                      .filter((m) => !m.isProduct && m.id !== product.id)
-                      .map((m) => ({ value: m.id, label: `${m.name}（${m.username}）` }))}
-                  />
-                </AntdForm.Item>
+              product.role === "member" && productForm.getFieldValue("role") === "member" && product.isProduct ? (
+                <Alert type="warning" showIcon title="保存将解除该成员的助理关系，已发布任务保留原负责人。" />
+              ) : (
+                (product.role === "manager" || productForm.getFieldValue("role") === "product") && (
+                  <AntdForm.Item
+                    name="assistantIds"
+                    label="负责的助理"
+                    extra="可选择多名普通成员。共享助理时，产品员仅查看本人发布或负责的任务。"
+                  >
+                    <Select
+                      mode="multiple"
+                      allowClear
+                      placeholder="可多选，暂无助理可留空"
+                      showSearch={{ optionFilterProp: "label" }}
+                      options={productMembers
+                        .filter((m) => m.role === "member" && !m.isProduct && m.id !== product.id)
+                        .map((m) => ({ value: m.id, label: `${m.name}（${m.username}）` }))}
+                    />
+                  </AntdForm.Item>
+                )
               )
             }
           </AntdForm.Item>

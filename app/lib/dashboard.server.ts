@@ -17,7 +17,7 @@ import { assistantIds } from "./product-role.server";
  */
 export function dashboardScopeLabel(user: User): string {
   if (user.role === "admin") return "全部组织（合并视图）";
-  if (assistantIds(user).length) return `本组织：${user.orgName}（任务：本人及我的助理）`;
+  if (user.role === "member" && assistantIds(user, true).length) return `本组织：${user.orgName}（任务：本人及我的助理）`;
   if (user.role === "member") return `本组织：${user.orgName ?? "尚未加入组织"}（任务：我发布或负责的）`;
   return `本组织：${user.orgName ?? "尚未加入组织"}（任务：全部非私密）`;
 }
