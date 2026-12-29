@@ -7,4 +7,6 @@ export const sampleTrackingRoutes = [
   route("api/samples/import", "routes/api.samples.import.ts"),
   route("api/samples/export", "routes/api.samples.export.ts"),
   route("api/samples/template", "routes/api.samples.template.ts"),
+  route("api/samples/image", "routes/api.samples.image.ts"),
+  route("api/samples/image/:sampleId/:file", "routes/api.samples.image.$sampleId.$file.ts"),
 ] satisfies RouteConfig;

@@ -1,5 +1,6 @@
 import type React from "react";
 import { SampleImagePreview, SampleImageThumb } from "../components/sample-image";
+import { SampleImageUpload } from "../components/sample-image-upload";
 import { SampleResourceLink } from "../components/sample-resource-link";
 import { useEffect, useRef, useState } from "react";
 import { useFetcher, useLoaderData, useNavigation, useRevalidator, useSearchParams } from "react-router";
@@ -47,6 +48,7 @@ import { fail, ok } from "../lib/http.server";
 import { readPayload } from "../lib/form.server";
 import { listOrganizations } from "../lib/organization.server";
 import { isLeadershipUser } from "../lib/order-tracking/access.server";
+import { adoptPendingSampleImage } from "../lib/sample-tracking/images.server";
 import {
   createSample,
   deleteSample,
@@ -130,6 +132,7 @@ export async function action({ request }: { request: Request }): Promise<Respons
       plannedSampleDate: typeof payload.plannedSampleDate === "string" ? payload.plannedSampleDate : null,
       requiredSampleDate: typeof payload.requiredSampleDate === "string" ? payload.requiredSampleDate : null,
     });
+    if (result.ok) await adoptPendingSampleImage(result.data.id, String(payload.imageUrl ?? ""));
     return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
   }
   if (intent === "update-sample") {
@@ -178,8 +181,9 @@ type CreateSampleValues = {
   designer?: string;
   factory?: string;
   color?: string;
-  plannedSampleDate?: Dayjs;
-  requiredSampleDate?: Dayjs;
+  imageUrl?: string;
+  plannedSampleDate?: Dayjs | null;
+  requiredSampleDate?: Dayjs | null;
 };
 
 type EditSampleValues = {
@@ -288,6 +292,7 @@ export default function SamplesPage(): React.ReactElement {
         designer: values.designer ?? "",
         factory: values.factory ?? "",
         color: values.color ?? "",
+        imageUrl: values.imageUrl ?? "",
         plannedSampleDate: values.plannedSampleDate ? values.plannedSampleDate.format("YYYY-MM-DD") : "",
         requiredSampleDate: values.requiredSampleDate ? values.requiredSampleDate.format("YYYY-MM-DD") : "",
       },
@@ -547,8 +552,8 @@ export default function SamplesPage(): React.ReactElement {
                 <DatePicker style={{ width: "100%" }} />
               </Form.Item>
             </Flex>
-            <Form.Item name="imageUrl" label="产品图片" tooltip="填写可访问的图片链接（http/https 或站内路径），列表和详情会直接预览">
-              <Input placeholder="https://... 或站内图片路径" allowClear />
+            <Form.Item name="imageUrl" label="产品图片" tooltip="拖拽或点击上传本地图片，保存后列表和详情直接显示预览">
+              <SampleImageUpload sampleId={detail.sample.id} />
             </Form.Item>
             <Typography.Text type="secondary">
               修改货号或工厂会按新值重建自动关联的订单；修改要求到样时间会重算高清图、QA 的估算截止日。
@@ -614,6 +619,9 @@ export default function SamplesPage(): React.ReactElement {
             <DatePicker style={{ width: "100%" }} />
           </Form.Item>
         </Flex>
+        <Form.Item name="imageUrl" label="产品图片" tooltip="可拖拽或点击上传本地图片，创建后列表和详情直接显示预览">
+          <SampleImageUpload sampleId={null} />
+        </Form.Item>
         <Typography.Text type="secondary">
           创建后会生成 11 个待跟进节点，并按货号和工厂自动关联已有订单；同组织内相同货号和工厂不可重复。
         </Typography.Text>

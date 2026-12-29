@@ -1,9 +1,9 @@
 {
   "meta": {
-    "generatedAt": "2026-12-15T08:25:25.040Z",
+    "generatedAt": "2026-12-29T04:49:08.708Z",
     "entry": "npm run serve",
     "node": "22.22.2",
-    "caseCount": 462
+    "caseCount": 467
   },
   "responses": [
     {
@@ -8709,6 +8709,148 @@
         "error": {
           "code": "UNAUTHENTICATED",
           "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "samples.image.upload.anon",
+      "role": "anon",
+      "request": {
+        "method": "POST",
+        "path": "/api/samples/image"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "samples.image.upload.memberA.missing-sample",
+      "role": "memberA",
+      "request": {
+        "method": "POST",
+        "path": "/api/samples/image",
+        "upload": "a.png"
+      },
+      "status": 404,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "NOT_FOUND",
+          "message": "未找到该样品"
+        }
+      }
+    },
+    {
+      "name": "samples.image.upload.memberA.invalid-type",
+      "role": "memberA",
+      "request": {
+        "method": "POST",
+        "path": "/api/samples/image",
+        "upload": "a.txt"
+      },
+      "status": 400,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION_ERROR",
+          "message": "仅支持 JPG / PNG / WebP / GIF 图片"
+        }
+      }
+    },
+    {
+      "name": "samples.image.serve.anon",
+      "role": "anon",
+      "request": {
+        "method": "GET",
+        "path": "/api/samples/image/missing/<uuid>.png"
+      },
+      "status": 401,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先完成访问验证"
+        }
+      }
+    },
+    {
+      "name": "samples.image.serve.memberA.missing",
+      "role": "memberA",
+      "request": {
+        "method": "GET",
+        "path": "/api/samples/image/missing/<uuid>.png"
+      },
+      "status": 404,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "NOT_FOUND",
+          "message": "未找到该图片"
         }
       }
     },

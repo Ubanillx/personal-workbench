@@ -781,6 +781,33 @@ export const CASES: ContractCase[] = [
   { name: "samples.export.anon", role: "anon", method: "GET", path: "/api/samples/export" },
   { name: "samples.export.memberA.empty", role: "memberA", method: "GET", path: "/api/samples/export" },
   { name: "samples.template.anon", role: "anon", method: "GET", path: "/api/samples/template" },
+  { name: "samples.image.upload.anon", role: "anon", method: "POST", path: "/api/samples/image" },
+  {
+    name: "samples.image.upload.memberA.missing-sample",
+    role: "memberA",
+    method: "POST",
+    path: "/api/samples/image",
+    upload: { fields: { sampleId: "missing-sample" }, filename: "a.png", content: "not-image" },
+  },
+  {
+    name: "samples.image.upload.memberA.invalid-type",
+    role: "memberA",
+    method: "POST",
+    path: "/api/samples/image",
+    upload: { fields: {}, filename: "a.txt", content: "not-image" },
+  },
+  {
+    name: "samples.image.serve.anon",
+    role: "anon",
+    method: "GET",
+    path: "/api/samples/image/missing/00000000-0000-0000-0000-000000000000.png",
+  },
+  {
+    name: "samples.image.serve.memberA.missing",
+    role: "memberA",
+    method: "GET",
+    path: "/api/samples/image/missing/00000000-0000-0000-0000-000000000000.png",
+  },
 
   // ---------- 任务：进度与验收（含跨组织 404、同组织越权 403） ----------
   {
