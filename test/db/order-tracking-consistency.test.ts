@@ -24,6 +24,7 @@ import {
   linkSamplesToOrder,
   orderSampleProgress,
   syncSampleLinksForOrder,
+  updateSample,
   updateSampleNode,
 } from "../../app/lib/sample-tracking/store.server";
 
@@ -458,6 +459,98 @@ test("手动新建样品生成 11 个节点，并按货号和工厂关联已有�
   assert.equal(deleteSample(productUser, created.data.id).ok, true, "样品创建人可以删除");
   const left = database.prepare("SELECT COUNT(*) AS n FROM sample_products WHERE id=?").get(created.data.id) as { n: number };
   assert.equal(left.n, 0);
+});
+
+test("编辑样品基础信息校验唯一性并重建关联与节点截止日", () => {
+  const productOrg = seedOrg("编辑样品产品部");
+  const salesOrg = seedOrg("编辑样品销售部");
+  const productUser = seedUser("编辑样品产品", "member", productOrg);
+  const tracker = seedUser("编辑样品跟单", "member", salesOrg);
+  const orderA = seedOrder(salesOrg, tracker.id, "EDIT-A", "工厂 EA", "F-EA");
+  const orderB = seedOrder(salesOrg, tracker.id, "EDIT-B", "工厂 EB", "F-EB");
+  database.prepare("UPDATE sales_orders SET item_no='EDIT-S' WHERE id=?").run(orderA);
+  database.prepare("UPDATE sales_orders SET item_no='EDIT-S2' WHERE id=?").run(orderB);
+
+  const created = createSample(productUser, { itemNo: "EDIT-S", factory: "工厂 EA", requiredSampleDate: "2026-12-21" });
+  assert.ok(created.ok);
+  if (!created.ok) return;
+  const id = created.data.id;
+  assert.equal(
+    listSamples(productUser, { sampleId: id })[0]?.nodes.find((node) => node.code === "hd_photos")?.dueDate,
+    "2026-12-28",
+    "新建时按到样日估算高清图截止日",
+  );
+  const other = createSample(productUser, { itemNo: "EDIT-DUP", factory: "工厂 EA" });
+  assert.ok(other.ok);
+
+  const duplicate = updateSample(productUser, id, { itemNo: "EDIT-DUP", factory: "工厂 EA" });
+  assert.equal(duplicate.ok, false);
+  if (!duplicate.ok) assert.equal(duplicate.code, "ITEM_EXISTS");
+  const invalidDate = updateSample(productUser, id, { itemNo: "EDIT-S", factory: "工厂 EA", requiredSampleDate: "2026/12/22" });
+  assert.equal(invalidDate.ok, false);
+  if (!invalidDate.ok) assert.equal(invalidDate.code, "VALIDATION_ERROR");
+
+  const updated = updateSample(productUser, id, {
+    itemNo: "EDIT-S2",
+    factory: "工厂 EB",
+    sampleType: "客户需求 A",
+    designer: "设计师 B",
+    color: "藏青",
+    imageUrl: "https://example.com/a.jpg",
+    plannedSampleDate: "2026-12-10",
+    requiredSampleDate: "2026-12-22",
+  });
+  assert.ok(updated.ok);
+  if (!updated.ok) return;
+  const sample = listSamples(productUser, { sampleId: id })[0]!;
+  assert.equal(sample.itemNo, "EDIT-S2");
+  assert.equal(sample.factory, "工厂 EB");
+  assert.equal(sample.sampleType, "客户需求 A");
+  assert.equal(sample.designer, "设计师 B");
+  assert.equal(sample.color, "藏青");
+  assert.equal(sample.imageUrl, "https://example.com/a.jpg");
+  assert.equal(sample.plannedSampleDate, "2026-12-10");
+  assert.equal(sample.requiredSampleDate, "2026-12-22");
+  assert.equal(sample.nodes.find((node) => node.code === "hd_photos")?.dueDate, "2026-12-29", "改到样日后重算高清图截止日");
+  const links = database.prepare("SELECT order_id AS orderId FROM sample_order_links WHERE sample_id=? ORDER BY order_id").all(id) as {
+    orderId: string;
+  }[];
+  assert.deepEqual(
+    links.map((link) => link.orderId),
+    [orderB],
+    "改货号和工厂后按新值重建自动关联",
+  );
+
+  assert.equal(updateSample(tracker, id, { itemNo: "EDIT-S2", factory: "工厂 EB" }).ok, false, "其他组织跟单只读");
+
+  const cleared = updateSample(productUser, id, {
+    itemNo: "EDIT-S2",
+    factory: "工厂 EB",
+    plannedSampleDate: null,
+    requiredSampleDate: null,
+  });
+  assert.ok(cleared.ok);
+  const clearedSample = listSamples(productUser, { sampleId: id })[0]!;
+  assert.equal(clearedSample.plannedSampleDate, null);
+  assert.equal(clearedSample.requiredSampleDate, null);
+  assert.equal(clearedSample.nodes.find((node) => node.code === "hd_photos")?.dueDate, null, "清空到样日后估算截止日一并清空");
+
+  const targetOrg = seedOrg("编辑样品目标组织");
+  const admin: User = {
+    id: adminId,
+    username: "admin",
+    email: "",
+    name: "管理员",
+    role: "admin",
+    orgId: null,
+    orgName: null,
+    isActive: true,
+    mustChangePassword: false,
+  };
+  const moved = updateSample(admin, id, { orgId: targetOrg, itemNo: "EDIT-S2", factory: "工厂 EB" });
+  assert.ok(moved.ok, moved.ok ? "" : moved.message);
+  assert.equal(listSamples(productUser, { sampleId: id }).length, 0, "移出组织后原组织不再可见");
+  assert.equal(listSamples(admin, { sampleId: id })[0]?.orgId, targetOrg);
 });
 
 test("手动新建订单生成 27 个节点，并按货号关联已有样品", () => {

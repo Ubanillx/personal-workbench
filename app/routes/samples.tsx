@@ -1,4 +1,5 @@
 import type React from "react";
+import { SampleImagePreview, SampleImageThumb } from "../components/sample-image";
 import { SampleResourceLink } from "../components/sample-resource-link";
 import { useEffect, useRef, useState } from "react";
 import { useFetcher, useLoaderData, useNavigation, useRevalidator, useSearchParams } from "react-router";
@@ -16,6 +17,7 @@ import {
   Form,
   DatePicker,
   Input,
+  Modal,
   Progress,
   Select,
   Space,
@@ -25,7 +27,15 @@ import {
   Typography,
 } from "antd";
 import type { TableColumnsType } from "antd";
-import { DownloadOutlined, FileExcelOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from "@ant-design/icons";
+import {
+  DownloadOutlined,
+  EditOutlined,
+  FileExcelOutlined,
+  MoreOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  RightOutlined,
+} from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
 import { dataTable } from "../components/table-layout";
 import { PageHeader } from "../components/page-header";
@@ -42,6 +52,7 @@ import {
   deleteSample,
   getSample,
   samplesPage,
+  updateSample,
   updateSampleNode,
   type SampleFilters,
   type SampleNodeRow,
@@ -121,6 +132,23 @@ export async function action({ request }: { request: Request }): Promise<Respons
     });
     return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
   }
+  if (intent === "update-sample") {
+    const sampleId = String(payload.sampleId ?? "");
+    if (!sampleId) return fail("VALIDATION_ERROR", "参数不完整", 400);
+    const date = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value.trim() : null);
+    const result = updateSample(user, sampleId, {
+      ...(typeof payload.orgId === "string" && payload.orgId ? { orgId: payload.orgId } : {}),
+      itemNo: String(payload.itemNo ?? ""),
+      sampleType: String(payload.sampleType ?? ""),
+      designer: String(payload.designer ?? ""),
+      imageUrl: String(payload.imageUrl ?? ""),
+      factory: String(payload.factory ?? ""),
+      color: String(payload.color ?? ""),
+      plannedSampleDate: date(payload.plannedSampleDate),
+      requiredSampleDate: date(payload.requiredSampleDate),
+    });
+    return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
+  }
   if (intent === "delete-sample") {
     const sampleId = String(payload.sampleId ?? "");
     if (!sampleId) return fail("VALIDATION_ERROR", "参数不完整", 400);
@@ -154,9 +182,21 @@ type CreateSampleValues = {
   requiredSampleDate?: Dayjs;
 };
 
+type EditSampleValues = {
+  orgId?: string;
+  itemNo: string;
+  sampleType?: string;
+  designer?: string;
+  factory?: string;
+  color?: string;
+  imageUrl?: string;
+  plannedSampleDate?: Dayjs | null;
+  requiredSampleDate?: Dayjs | null;
+};
+
 type SampleActionData = {
   ok: boolean;
-  data?: { sampleId?: string; id?: string; itemNo?: string; deleted?: boolean };
+  data?: { sampleId?: string; id?: string; itemNo?: string; deleted?: boolean; updated?: boolean };
   error?: { message?: string };
 };
 
@@ -171,6 +211,9 @@ export default function SamplesPage(): React.ReactElement {
   const [importOpen, setImportOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm] = Form.useForm<CreateSampleValues>();
+  const [editOpen, setEditOpen] = useState(false);
+  const [editError, setEditError] = useState("");
+  const [editForm] = Form.useForm<EditSampleValues>();
   const handledAction = useRef<SampleActionData | null>(null);
 
   const sampleId = params.get("sample");
@@ -192,6 +235,10 @@ export default function SamplesPage(): React.ReactElement {
       if (fetcher.data.data?.deleted) {
         void message.success("样品已删除");
         patch("sample", null);
+      } else if (fetcher.data.data?.updated) {
+        setEditOpen(false);
+        setEditError("");
+        void message.success("样品资料已更新");
       } else if (fetcher.data.data?.id) {
         void message.success(`样品 ${fetcher.data.data.itemNo ?? ""} 已创建`);
         setCreateOpen(false);
@@ -199,9 +246,37 @@ export default function SamplesPage(): React.ReactElement {
         void message.success("节点已更新");
       }
     } else {
-      void message.error(fetcher.data.error?.message ?? "操作失败");
+      const errorText = fetcher.data.error?.message ?? "操作失败";
+      if (editOpen) setEditError(errorText);
+      else void message.error(errorText);
     }
-  }, [fetcher.state, fetcher.data, message, revalidator]);
+  }, [fetcher.state, fetcher.data, message, revalidator, editOpen]);
+
+  const openEdit = (): void => {
+    setEditError("");
+    setEditOpen(true);
+  };
+
+  const submitUpdate = (values: EditSampleValues): void => {
+    if (!detail) return;
+    setEditError("");
+    fetcher.submit(
+      {
+        intent: "update-sample",
+        sampleId: detail.sample.id,
+        ...(data.me.role === "admin" ? { orgId: values.orgId ?? "" } : {}),
+        itemNo: values.itemNo,
+        sampleType: values.sampleType ?? "",
+        designer: values.designer ?? "",
+        factory: values.factory ?? "",
+        color: values.color ?? "",
+        imageUrl: values.imageUrl ?? "",
+        plannedSampleDate: values.plannedSampleDate ? values.plannedSampleDate.format("YYYY-MM-DD") : "",
+        requiredSampleDate: values.requiredSampleDate ? values.requiredSampleDate.format("YYYY-MM-DD") : "",
+      },
+      { method: "post", encType: "application/json" },
+    );
+  };
 
   const submitCreate = (values: CreateSampleValues): void => {
     fetcher.submit(
@@ -252,13 +327,16 @@ export default function SamplesPage(): React.ReactElement {
       title: "货号",
       dataIndex: "itemNo",
       key: "itemNo",
-      width: 170,
+      width: 230,
       render: (value: string, row) => (
-        <Flex vertical gap={2}>
-          <Typography.Text strong>{value}</Typography.Text>
-          <Space size={4} wrap>
-            {row.linkedOrderCount ? <Tag color="blue">{row.linkedOrderCount} 单</Tag> : <Tag>未关联</Tag>}
-          </Space>
+        <Flex align="center" gap={10}>
+          <SampleImageThumb value={row.imageUrl} alt={value} />
+          <Flex vertical gap={2}>
+            <Typography.Text strong>{value}</Typography.Text>
+            <Space size={4} wrap>
+              {row.linkedOrderCount ? <Tag color="blue">{row.linkedOrderCount} 单</Tag> : <Tag>未关联</Tag>}
+            </Space>
+          </Flex>
         </Flex>
       ),
     },
@@ -388,6 +466,7 @@ export default function SamplesPage(): React.ReactElement {
             onSubmit={submitNode}
             canDelete={data.canDeleteSample}
             onDelete={submitDeleteSample}
+            onEdit={openEdit}
           />
         ) : busy ? (
           <Flex justify="center" align="center" style={{ minHeight: 240 }}>
@@ -399,6 +478,84 @@ export default function SamplesPage(): React.ReactElement {
           <Empty description="样品不存在或不在你的可见范围" />
         )}
       </Drawer>
+
+      {editOpen && detail ? (
+        <Modal
+          open
+          title={`编辑样品资料 · ${detail.sample.itemNo}`}
+          okText="保存修改"
+          cancelText="取消"
+          confirmLoading={fetcher.state !== "idle"}
+          onCancel={() => {
+            setEditOpen(false);
+            setEditError("");
+          }}
+          onOk={() => editForm.submit()}
+        >
+          {editError ? <Alert type="error" showIcon title={editError} style={{ marginBottom: 16 }} /> : null}
+          <Form<EditSampleValues>
+            form={editForm}
+            layout="vertical"
+            onFinish={submitUpdate}
+            initialValues={{
+              ...(data.me.role === "admin" ? { orgId: detail.sample.orgId } : {}),
+              itemNo: detail.sample.itemNo,
+              sampleType: detail.sample.sampleType,
+              designer: detail.sample.designer,
+              factory: detail.sample.factory,
+              color: detail.sample.color,
+              imageUrl: detail.sample.imageUrl,
+              plannedSampleDate: detail.sample.plannedSampleDate ? dayjs(detail.sample.plannedSampleDate) : null,
+              requiredSampleDate: detail.sample.requiredSampleDate ? dayjs(detail.sample.requiredSampleDate) : null,
+            }}
+          >
+            {data.me.role === "admin" ? (
+              <Form.Item name="orgId" label="所属组织" rules={[{ required: true, message: "请选择样品所属组织" }]}>
+                <Select
+                  options={(data.organizations.some((item) => item.id === detail.sample.orgId)
+                    ? data.organizations
+                    : [{ id: detail.sample.orgId, name: detail.sample.orgName || "当前组织" }, ...data.organizations]
+                  ).map((item) => ({ value: item.id, label: item.name }))}
+                  placeholder="请选择组织"
+                />
+              </Form.Item>
+            ) : null}
+            <Form.Item name="itemNo" label="货号" rules={[{ required: true, whitespace: true, message: "请输入货号" }]}>
+              <Input placeholder="按货号和工厂区分，例如 TM-S-008" />
+            </Form.Item>
+            <Flex gap="middle">
+              <Form.Item name="sampleType" label="样品类型" style={{ flex: 1 }}>
+                <Input placeholder="自主开发 / 客户需求 + 客户名 / 工厂产品" />
+              </Form.Item>
+              <Form.Item name="designer" label="设计师" style={{ flex: 1 }}>
+                <Input placeholder="设计师姓名" />
+              </Form.Item>
+            </Flex>
+            <Flex gap="middle">
+              <Form.Item name="factory" label="工厂" style={{ flex: 1 }}>
+                <Input placeholder="工厂名称" />
+              </Form.Item>
+              <Form.Item name="color" label="颜色" style={{ flex: 1 }}>
+                <Input placeholder="颜色" />
+              </Form.Item>
+            </Flex>
+            <Flex gap="middle">
+              <Form.Item name="plannedSampleDate" label="安排打样时间" style={{ flex: 1 }}>
+                <DatePicker style={{ width: "100%" }} />
+              </Form.Item>
+              <Form.Item name="requiredSampleDate" label="要求到样时间" style={{ flex: 1 }}>
+                <DatePicker style={{ width: "100%" }} />
+              </Form.Item>
+            </Flex>
+            <Form.Item name="imageUrl" label="产品图片" tooltip="填写可访问的图片链接（http/https 或站内路径），列表和详情会直接预览">
+              <Input placeholder="https://... 或站内图片路径" allowClear />
+            </Form.Item>
+            <Typography.Text type="secondary">
+              修改货号或工厂会按新值重建自动关联的订单；修改要求到样时间会重算高清图、QA 的估算截止日。
+            </Typography.Text>
+          </Form>
+        </Modal>
+      ) : null}
 
       {importOpen && (
         <Suspense fallback={<Spin />}>
@@ -521,12 +678,14 @@ function SampleDetail({
   onSubmit,
   canDelete,
   onDelete,
+  onEdit,
 }: {
   detail: SampleDetailData;
   busy: boolean;
   onSubmit: (row: SampleRow, node: SampleNodeRow, actionName: "complete" | "reopen" | "skip" | "restore", remark?: string) => void;
   canDelete: boolean;
   onDelete: (row: SampleRow) => void;
+  onEdit: () => void;
 }): React.ReactElement {
   const sample = detail.sample;
   const { modal } = AntdApp.useApp();
@@ -543,6 +702,14 @@ function SampleDetail({
         size="small"
         bordered
         column={2}
+        title="基础信息"
+        extra={
+          sample.access.canEdit ? (
+            <Button size="small" icon={<EditOutlined />} disabled={busy} onClick={onEdit}>
+              编辑资料
+            </Button>
+          ) : null
+        }
         items={[
           { key: "itemNo", label: "货号", children: sample.itemNo },
           { key: "org", label: "所属组织", children: sample.orgName || "—" },
@@ -555,13 +722,7 @@ function SampleDetail({
           {
             key: "image",
             label: "产品图片",
-            children: sample.imageUrl ? (
-              <a href={sample.imageUrl} target="_blank" rel="noreferrer">
-                查看图片
-              </a>
-            ) : (
-              "—"
-            ),
+            children: <SampleImagePreview value={sample.imageUrl} alt={sample.itemNo} />,
           },
           { key: "orders", label: "关联订单", children: `${sample.linkedOrderCount} 单` },
         ]}
