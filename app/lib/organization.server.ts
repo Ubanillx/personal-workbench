@@ -12,6 +12,7 @@ import {
   upsertMembership,
 } from "./memberships.server";
 import { createNotification } from "./notifications.server";
+import { assistantIds, isProductMember } from "./product-role.server";
 import type { Paged, Paging, SortSpec } from "./paging";
 import { likeTerm, orderOf, pageOf, type SortableColumns } from "./paging.server";
 import { notFound } from "./session.server";
@@ -273,13 +274,19 @@ function toAccountOption(row: Record<string, unknown>): AccountOption {
  * 负责人候选（§14.3 指派规则）：
  * - admin：全部账号（跨组织，界面上按组织筛选，服务端仍要求负责人属于任务所在组织）；
  * - manager：本组织成员，另加全局管理员（管理员可以当负责人）；
- * - member：只能建给自己的任务，没有可选名单。
+ * - 普通成员自建，产品员可选本人或有效助理。
  */
 export function taskAssigneeCandidates(user: User): AccountOption[] {
   if (user.role === "admin") return listAllAccounts().map(toAccountOption);
   if (user.role === "manager" && user.orgId) {
     const admins = listAllAccounts().filter((row) => row.role === "admin");
     return [...listMembers(user.orgId), ...admins].map(toAccountOption);
+  }
+  if (user.orgId && isProductMember(user)) {
+    const ids = new Set([user.id, ...assistantIds(user)]);
+    return listMembers(user.orgId)
+      .filter((member) => ids.has(String(member.id)))
+      .map(toAccountOption);
   }
   return [];
 }

@@ -79,6 +79,7 @@ Jenkins 在提交 `20bfb7a` 的静态检查阶段因 `ACCOUNTS_AND_ORGS.md` 和 
 | 全部测试         | `npm test`                                                               | 依次 `test:db` → `test:webdav` → `test:api` → `test:auth` → `test:ui`                                                                         |
 | 单项测试         | `npm run test:db` / `test:webdav` / `test:api` / `test:auth` / `test:ui` | 数据层 / WebDAV 客户端（假服务器）/ 契约回放 / 注册登录改密与任务权限排序端到端（`test/api/*.spec.ts`）/ SSR 冒烟                             |
 | 生成夹具库       | `npm run contract:fixture`                                               | 输出可直接用作 `DATABASE_PATH` 的临时库（含固定令牌与管理员 WebDAV 连接行）                                                                   |
+| 浏览器业务验证   | `npm run verify:workbench`                                               | Chrome 验证七类业务操作，报告在 `data/verification/`，见[验证地图](../../.cursor/skills/verify-personal-workbench/features/README.md)         |
 | SSR 冒烟         | `npm run smoke:ui -- --require-migrated`                                 | 逐页验收；`--paths` 限定页面，`--require-migrated` 把占位页计为失败                                                                           |
 | 手动备份         | `npm run db:backup`                                                      | 写入 `data/backups/`，保留最近 5 份                                                                                                           |
 | 周报正文搬迁     | `npm run reports:migrate-webdav [-- --dry-run] [-- --purge]`             | 把本地老周报推到 NAS 并回写索引（幂等）；默认不删本地，`--purge` 才清                                                                         |

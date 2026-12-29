@@ -28,6 +28,8 @@ npx antd lint app     # antd 官方检查，必须 No issues found
 npm run format:check  # Prettier 漂移检查
 ```
 
+开发完成后，按 [verify-personal-workbench](.cursor/skills/verify-personal-workbench/SKILL.md) 运行 `npm run verify:workbench`，在交付时附上本次浏览器验证报告及异常证据。
+
 测试（`test:api` / `test:auth` / `test:ui` 依赖 `npm run build`，`pretest` 已自动执行）：
 
 ```bash

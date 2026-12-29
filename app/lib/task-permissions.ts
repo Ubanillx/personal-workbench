@@ -23,29 +23,34 @@ export function canCommentTask(actor: { id: string; role: UserRole }, task: Revi
 /**
  * 任务元信息编辑权（标题 / 说明 / 优先级 / 截止日期）：
  * - admin / manager：可以改，组织边界由 `assertOrgAccess` 另判；
- * - member：只能改**自己创建**的任务。负责人、所属组织、私密状态仍只归管理角色，
- *   避免成员把自己被派的活改给别人，或把别人发布的任务改成对自己可见的形式。
+ * - member：只可改自己发布的任务。产品员改派另按有效助理名单校验。
  */
 export function canEditTask(actor: { id: string; role: UserRole }, task: { createdBy: string }): boolean {
   return canManageRole(actor.role) || task.createdBy === actor.id;
 }
 
-/**
- * 任务验收权（`approve` / `return`）：**组织管理者只能验收自己发布的任务**，全局管理员保留应急兜底。
- *
- * 正常业务链路是「组织管理者发布 → 成员完成 → 发布该任务的组织管理者验收」；
- * 全局管理员不参与日常发布，只在发布人离职/停用等异常情况下兜底。唯一的关系限制是
- * 负责人不能验收自己负责的任务，防止执行者把自己的进度直接判为通过。
- *
- * 三条判据，顺序即优先级：
- * 1. 不是 admin / manager ⇒ false。路由层的 `requireManager` 是第一道门，这里是第二道
- *    （页面 action 不经路由层，也要在这里被挡住）；
- * 2. **执行者不能验收自己负责的任务**——即便他就是发布人；这条是服务端与页面共同的
- *    关系约束，避免「按钮看得见、接口调得通」的自验收路径；
- * 3. 组织管理者必须是任务发布人；**全局管理员保留应急兜底**（管理员不隶属任何组织，D-26）。
- */
-export function canReviewTask(actor: { id: string; role: UserRole }, task: ReviewTarget): boolean {
-  if (!canManageRole(actor.role)) return false;
+type Publisher = { id: string; role: UserRole; isProduct: boolean };
+
+/** 仅在任经理或产品员可验收本人发布的任务。解除协作不会转移发布权。 */
+export function canReviewTask(actor: Publisher, task: ReviewTarget): boolean {
   if (task.ownerId === actor.id) return false;
-  return task.createdBy === actor.id || actor.role === "admin";
+  return actor.role === "admin" || ((actor.role === "manager" || actor.isProduct) && task.createdBy === actor.id);
+}
+
+export function canReassignTask(
+  actor: Publisher,
+  task: ReviewTarget & { status: string; isPrivate: boolean; archivedAt: string | null },
+  ids: readonly string[],
+): boolean {
+  if (task.archivedAt) return false;
+  if (canManageRole(actor.role)) return !task.isPrivate || actor.role === "admin" || task.createdBy === actor.id;
+  return (
+    actor.isProduct &&
+    task.createdBy === actor.id &&
+    !task.isPrivate &&
+    (task.status === "todo" || task.status === "in_progress") &&
+    task.ownerId !== null &&
+    ids.includes(task.ownerId) &&
+    ids.length > 1
+  );
 }

@@ -3,6 +3,7 @@ import type { Paging } from "../paging";
 import dayjs from "dayjs";
 import { db, now, one, rows, run, type Db, type User } from "../db.server";
 import { isLeadershipUser, orderVisibilityClause } from "../order-tracking/access.server";
+import { assistantIds, isProductMember } from "../product-role.server";
 import { SAMPLE_NODE_CATALOG, sampleNodeDefinition, sampleNodeDue } from "./catalog";
 import { notifySampleNodeDone } from "./notify.server";
 
@@ -109,16 +110,26 @@ export const sampleFail = (code: string, message: string, status: number): Sampl
 /* ------------------------------------------------------------------ 可见范围 */
 
 /**
- * 样品可见性：产品部本组织全部；其他组织只在「货号关联到自己可见订单」时只读可见。
+ * 样品可见性：本组织内，管理者看全部；产品员看自己与名下助理的样品；普通成员（助理）只看自己导入的样品，
+ * 助理之间互不可见。其他组织的样品只在「货号关联到自己可见订单」时只读可见。
  * 领导组全局只读，admin 全部。
  */
 export function sampleVisibilityClause(user: User, alias = "s"): { clause: string; params: unknown[] } {
   if (user.role === "admin" || isLeadershipUser(user)) return { clause: "1=1", params: [] };
   if (!user.orgId) return { clause: "1=0", params: [] };
   const order = orderVisibilityClause(user, "o");
+  const linkedOrder = `EXISTS (SELECT 1 FROM sample_order_links l JOIN sales_orders o ON o.id=l.order_id WHERE l.sample_id=${alias}.id AND ${order.clause})`;
+  if (user.role === "manager") {
+    return {
+      clause: `(${alias}.org_id=? OR ${linkedOrder})`,
+      params: [user.orgId, ...order.params],
+    };
+  }
+  const owners = [user.id, ...(isProductMember(user) ? assistantIds(user) : [])];
+  const ownerMarks = owners.map(() => "?").join(",");
   return {
-    clause: `(${alias}.org_id=? OR EXISTS (SELECT 1 FROM sample_order_links l JOIN sales_orders o ON o.id=l.order_id WHERE l.sample_id=${alias}.id AND ${order.clause}))`,
-    params: [user.orgId, ...order.params],
+    clause: `((${alias}.org_id=? AND ${alias}.created_by IN (${ownerMarks})) OR (${alias}.org_id<>? AND ${linkedOrder}))`,
+    params: [user.orgId, ...owners, user.orgId, ...order.params],
   };
 }
 
@@ -360,6 +371,7 @@ export function samplesPage(user: User, filters: SampleFilters, paging: Paging) 
     color: sample.color,
     plannedSampleDate: sample.plannedSampleDate,
     requiredSampleDate: sample.requiredSampleDate,
+    trackerName: sample.trackerName,
     doneNodeCount: sample.doneNodeCount,
     applicable: sample.nodes.filter((node) => node.status !== "skipped").length,
   }));

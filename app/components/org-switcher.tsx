@@ -6,7 +6,7 @@ import { useFetcher, useRevalidator } from "react-router";
 import type { MenuProps } from "antd";
 
 /** 顶部「当前组织」切换器：普通用户/管理者在自己的有效成员关系中切换；管理员保持全部组织视图 */
-export type OrgOption = { orgId: string; orgName: string; role: "manager" | "member" | "product" };
+export type OrgOption = { isProduct?: boolean; orgId: string; orgName: string; role: "manager" | "member" | "product" };
 
 type SwitchResponse = { ok: true; data: { activeOrgId: string | null } } | { ok: false; error?: { code?: string; message?: string } };
 
@@ -62,7 +62,7 @@ export function OrgSwitcher({
       <Space size={6}>
         <span>{item.orgName}</span>
         <Tag variant="filled" color={item.role === "manager" ? "green" : "default"}>
-          {ROLE_LABEL[item.role]}
+          {item.role === "manager" && item.isProduct ? "组织管理者兼产品员" : ROLE_LABEL[item.role]}
         </Tag>
       </Space>
     ),

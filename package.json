@@ -31,6 +31,7 @@
     "test:api": "node --import tsx tools/contract/compare.ts --serve-npm serve",
     "test:auth": "node --import tsx --test test/api/*.spec.ts",
     "test:ui": "node --import tsx tools/contract/smoke-ui.ts --require-migrated",
+    "verify:workbench": "node --import tsx tools/verify-workbench/run.ts",
     "test:db": "node --import tsx --test test/db/backup.test.ts test/db/json-migration.test.ts test/db/migration-backup.test.ts test/db/password.test.ts test/db/account.test.ts test/db/bootstrap.test.ts test/db/bootstrap-admin-env.test.ts test/db/report-storage.test.ts test/db/order-tracking-consistency.test.ts test/db/order-reminders.test.ts test/db/membership-migration.test.ts test/db/membership-context.test.ts",
     "user:list": "node --import tsx server/src/cli/list-users.ts",
     "test:webdav": "node --import tsx --test test/webdav/client.test.ts",
@@ -48,6 +49,7 @@
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
     "oxlint": "^1.82.0",
+    "playwright-core": "1.66.1",
     "prettier": "^3.9.6",
     "typescript": "^7.0.2",
     "vite": "^8.2.2"

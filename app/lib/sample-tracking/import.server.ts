@@ -3,7 +3,7 @@ import { db, hash, now, one, run, type User } from "../db.server";
 import { isLeadershipUser } from "../order-tracking/access.server";
 import { SAMPLE_NODE_CATALOG } from "./catalog";
 import { parseSampleWorkbook, type ParsedSampleRow } from "./parse.server";
-import { recomputeAnchorDue, syncOrderLinksForSample } from "./store.server";
+import { recomputeAnchorDue, sampleVisibilityClause, syncOrderLinksForSample } from "./store.server";
 
 export type SampleImportFailure = { row: number; reasons: string[] };
 
@@ -79,6 +79,24 @@ function duplicateFileHash(orgId: string, fileHash: string): boolean {
   return Boolean(one(db(), "SELECT id FROM sample_import_batches WHERE org_id=? AND file_sha256=? LIMIT 1", orgId, fileHash));
 }
 
+function existingSample(user: User, orgId: string, itemNo: string, factory: string): { id: string; visible: boolean } | null {
+  const row = one<{ id: string }>(
+    db(),
+    "SELECT id FROM sample_products WHERE org_id=? AND item_no=? AND factory=?",
+    orgId,
+    itemNo,
+    factory,
+  );
+  if (!row) return null;
+  const scope = sampleVisibilityClause(user);
+  const visible = Boolean(
+    one(db(), `SELECT s.id FROM sample_products s WHERE s.id=? AND ${scope.clause}`, String(row.id), ...scope.params),
+  );
+  return { id: String(row.id), visible };
+}
+
+const HIDDEN_OWNER_ERROR = "该样品由其他成员跟进，无法导入更新";
+
 function linkedOrderCount(itemNo: string, factory: string): number {
   if (!factory.trim()) return 0;
   return Number(
@@ -95,15 +113,8 @@ export function previewSampleImport(user: User, buffer: Buffer, orgIdInput: stri
   }
   const duplicateFile = duplicateFileHash(org.orgId, hash(buffer.toString("base64")));
   const rowsPreview: SamplePreviewRow[] = parsed.rows.map((row) => {
-    const existing = Boolean(
-      one(
-        db(),
-        "SELECT id FROM sample_products WHERE org_id=? AND item_no=? AND factory=?",
-        org.orgId,
-        row.sample.itemNo,
-        row.sample.factory,
-      ),
-    );
+    const found = existingSample(user, org.orgId, row.sample.itemNo, row.sample.factory);
+    const errors = found && !found.visible ? [...row.errors, HIDDEN_OWNER_ERROR] : row.errors;
     return {
       row: row.row,
       itemNo: row.sample.itemNo,
@@ -113,12 +124,12 @@ export function previewSampleImport(user: User, buffer: Buffer, orgIdInput: stri
       color: row.sample.color,
       nodesDone: row.nodes.filter((node) => node.status === "done").length,
       nodesTotal: row.nodes.length,
-      existing,
-      linkedOrders: row.sample.itemNo && !row.errors.length ? linkedOrderCount(row.sample.itemNo, row.sample.factory) : 0,
-      errors: row.errors,
+      existing: Boolean(found),
+      linkedOrders: row.sample.itemNo && !errors.length ? linkedOrderCount(row.sample.itemNo, row.sample.factory) : 0,
+      errors,
     };
   });
-  const failures = parsed.rows.filter((row) => row.errors.length).map((row) => ({ row: row.row, reasons: row.errors }));
+  const failures = rowsPreview.filter((row) => row.errors.length).map((row) => ({ row: row.row, reasons: row.errors }));
   return {
     ok: true,
     data: {
@@ -354,6 +365,11 @@ export function importSampleWorkbook(user: User, buffer: Buffer, fileName: strin
   for (const row of parsed.rows) {
     if (row.errors.length) {
       failures.push({ row: row.row, reasons: row.errors });
+      continue;
+    }
+    const found = existingSample(user, org.orgId, row.sample.itemNo, row.sample.factory);
+    if (found && !found.visible) {
+      failures.push({ row: row.row, reasons: [HIDDEN_OWNER_ERROR] });
       continue;
     }
     database.exec("SAVEPOINT sample_import_row");

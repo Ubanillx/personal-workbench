@@ -131,11 +131,7 @@ export async function startServer(options: {
       // 还没起来，继续等
     }
   }
-  if (!ready) {
-    child.kill("SIGKILL");
-    throw new Error(`${options.entry} 启动失败（40s 内未通过 /api/health）\n${log}`);
-  }
-  return {
+  const server = {
     output: () => log,
     stop: async () => {
       if (child.exitCode !== null) return;
@@ -154,6 +150,11 @@ export async function startServer(options: {
       if (!exited) child.kill("SIGKILL");
     },
   };
+  if (!ready) {
+    await server.stop();
+    throw new Error(`${options.entry} 启动失败（40s 内未通过 /api/health）\n${log}`);
+  }
+  return server;
 }
 
 function extractPath(value: unknown, dotted: string): string | undefined {

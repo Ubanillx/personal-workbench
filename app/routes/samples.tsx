@@ -348,6 +348,7 @@ export default function SamplesPage(): React.ReactElement {
     { title: "样品类型", dataIndex: "sampleType", key: "sampleType", width: 140 },
     { title: "设计师", dataIndex: "designer", key: "designer", width: 80 },
     { title: "工厂", dataIndex: "factory", key: "factory", width: 110 },
+    { title: "跟进人", dataIndex: "trackerName", key: "trackerName", width: 90, render: (value: string) => value || "—" },
     { title: "颜色", dataIndex: "color", key: "color", width: 70 },
     {
       title: "打样 / 到样",

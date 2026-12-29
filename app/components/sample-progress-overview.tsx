@@ -29,6 +29,13 @@ export function SampleProgressOverview({ page }: { page: SamplePage }) {
     { title: "样品类型", key: "sampleType", dataIndex: "sampleType", width: 140 },
     { title: "设计师", key: "designer", dataIndex: "designer", width: 100 },
     { title: "工厂", key: "factory", dataIndex: "factory", width: 150 },
+    {
+      title: "跟进人",
+      key: "trackerName",
+      dataIndex: "trackerName",
+      width: 100,
+      render: (value: string) => value || "—",
+    },
     { title: "颜色", key: "color", dataIndex: "color", width: 100 },
     {
       title: "打样 / 到样",

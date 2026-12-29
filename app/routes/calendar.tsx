@@ -7,6 +7,7 @@ import dayjs, { type Dayjs } from "dayjs";
 import { db } from "../lib/db.server";
 import { readPayload } from "../lib/form.server";
 import { listOrganizations, taskAssigneeCandidates } from "../lib/organization.server";
+import { isProductMember } from "../lib/product-role.server";
 import { orderCalendarEvents } from "../lib/order-tracking/store.server";
 import { createTask, updateTask } from "../lib/task-service.server";
 import { canManageTasks, visible } from "../lib/tasks.server";
@@ -142,6 +143,7 @@ export async function loader({ request }: { request: Request }) {
     canCreate: user.role === "admin" ? organizations.length > 0 : Boolean(user.orgId),
     organizations: organizations.map((item) => ({ id: item.id, name: item.name })),
     members: taskAssigneeCandidates(user),
+    product: user.role === "member" && isProductMember(user),
   };
 }
 
@@ -180,7 +182,11 @@ export default function CalendarRoute(): React.ReactElement {
 
   const month = dayjs(`${data.month}-01`);
   const isAdmin = data.me.role === "admin";
-  const canPickOwner = data.me.role !== "member";
+  const canPickOwner = data.canManage || data.product;
+  useEffect(() => {
+    setCreateDate(null);
+    setEditingTask(null);
+  }, [data.me.orgId]);
   const watchedOrg = Form.useWatch("orgId", form);
 
   const days = useMemo(
@@ -257,6 +263,7 @@ export default function CalendarRoute(): React.ReactElement {
         dueDate: values.dueDate.format("YYYY-MM-DD"),
         ...(isAdmin && values.orgId ? { orgId: values.orgId } : {}),
         ...(canPickOwner && values.ownerId ? { ownerId: values.ownerId } : {}),
+        ...(!isAdmin ? { expectedOrgId: data.me.orgId, assistantAssignment: data.product && values.ownerId !== data.me.id } : {}),
       },
       { method: "post", encType: "application/json" },
     );

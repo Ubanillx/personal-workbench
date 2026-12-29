@@ -553,6 +553,48 @@ test("编辑样品基础信息校验唯一性并重建关联与节点截止日",
   assert.equal(listSamples(admin, { sampleId: id })[0]?.orgId, targetOrg);
 });
 
+test("助理之间互不可见样品，产品员可看自己与名下助理，组织管理者可看全组织", () => {
+  const productOrg = seedOrg("样品隔离产品部");
+  const manager = seedUser("样品隔离经理", "manager", productOrg);
+  const product = seedUser("样品隔离产品员", "member", productOrg);
+  const assistantA = seedUser("样品隔离助理A", "member", productOrg);
+  const assistantB = seedUser("样品隔离助理B", "member", productOrg);
+  database.prepare("UPDATE organization_memberships SET is_product=1 WHERE org_id=? AND user_id=?").run(productOrg, product.id);
+  database.prepare("INSERT INTO work_visibility(org_id,viewer_id,subject_id) VALUES(?,?,?)").run(productOrg, product.id, assistantA.id);
+
+  const ownA = createSample(assistantA, { itemNo: "SEP-A", factory: "工厂 A" });
+  const ownB = createSample(assistantB, { itemNo: "SEP-B", factory: "工厂 B" });
+  const ownP = createSample(product, { itemNo: "SEP-P", factory: "工厂 P" });
+  const ownM = createSample(manager, { itemNo: "SEP-M", factory: "工厂 M" });
+  assert.ok(ownA.ok && ownB.ok && ownP.ok && ownM.ok);
+  if (!ownA.ok || !ownB.ok || !ownP.ok || !ownM.ok) return;
+
+  assert.deepEqual(
+    listSamples(assistantA).map((sample) => sample.itemNo),
+    ["SEP-A"],
+  );
+  assert.deepEqual(
+    listSamples(assistantB).map((sample) => sample.itemNo),
+    ["SEP-B"],
+  );
+  assert.deepEqual(
+    listSamples(product)
+      .map((sample) => sample.itemNo)
+      .toSorted(),
+    ["SEP-A", "SEP-P"],
+    "产品员只看自己与名下助理的样品",
+  );
+  assert.deepEqual(
+    listSamples(manager)
+      .map((sample) => sample.itemNo)
+      .toSorted(),
+    ["SEP-A", "SEP-B", "SEP-M", "SEP-P"],
+  );
+  assert.equal(listSamples(assistantA, { sampleId: ownB.data.id }).length, 0, "助理不能查看同组织其他助理的样品");
+  assert.equal(updateSampleNode(assistantA, ownB.data.id, "unpack", { action: "complete" }).ok, false);
+  assert.equal(updateSampleNode(product, ownA.data.id, "unpack", { action: "complete" }).ok, true, "产品员可维护名下助理的样品");
+});
+
 test("手动新建订单生成 27 个节点，并按货号关联已有样品", () => {
   const productOrg = seedOrg("新建订单产品部");
   const salesOrg = seedOrg("新建订单销售部");

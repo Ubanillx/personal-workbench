@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { TaskStatus } from "../../shared/types/domain";
 import { clamp, date, db, flag, now, one, ownerIdOf, priority, rows, run, type User } from "./db.server";
 import { assertOrgAccess, orgIsActive } from "./session.server";
-import { canCommentTask, canEditTask, canReviewTask } from "./task-permissions";
+import { canCommentTask, canEditTask, canReviewTask, canReassignTask } from "./task-permissions";
+import { assistantIds, isProductMember } from "./product-role.server";
 import { invalidateTaskNotifications } from "./notifications.server";
 import {
   canManageTasks,
@@ -82,8 +83,19 @@ export function createTask(user: User, body: Record<string, unknown>): ServiceRe
       : failed("FORBIDDEN", "你还没有加入组织，无法创建任务", 403);
   }
   if (!orgIsActive(user, orgId)) return failed("VALIDATION_ERROR", "组织不存在或已解散，不能创建任务", 400);
-  // 普通成员只能建给自己的任务；管理员与组织管理者可以指派给本组织任何人（§14.3）
-  const ownerId = user.role === "member" ? user.id : ownerIdOf(body.ownerId, user.id);
+  let ownerId = ownerIdOf(body.ownerId, user.id);
+  if (user.role === "member") {
+    if (isProductMember(user)) {
+      ownerId ??= user.id;
+      if (ownerId !== user.id && !assistantIds(user).includes(ownerId))
+        return failed("FORBIDDEN", "只能指派给本人或当前组织的有效助理", 403);
+    } else {
+      // 兼容原有普通成员自建接口。已失效的产品员表单应提示刷新。
+      if (body.assistantAssignment === true) return failed("FORBIDDEN", "产品员身份已变化，请刷新后重试", 403);
+      ownerId = user.id;
+    }
+  }
+  if (body.expectedOrgId !== undefined && body.expectedOrgId !== orgId) return failed("FORBIDDEN", "当前组织已变化，请刷新后重试", 403);
   const owner = validateOwner(database, ownerId, { orgId });
   if (!owner.valid) return failed("VALIDATION_ERROR", owner.message, 400);
   /**
@@ -133,13 +145,13 @@ export function updateTask(user: User, id: string, body: Record<string, unknown>
   }
   if (current.archivedAt) return failed("ARCHIVED", "请先恢复归档任务", 400);
   if (body.progress !== undefined || body.status !== undefined) return failed("FIELD_FORBIDDEN", "请使用进度和验收接口变更任务状态", 400);
-  /**
-   * 普通成员自建任务只开放标题 / 说明 / 优先级 / 截止日期；
-   * 负责人、所属组织、私密状态仍归管理角色，避免越权改派或改变可见范围。
-   */
+  const ownerId = Object.prototype.hasOwnProperty.call(body, "ownerId") ? ownerIdOf(body.ownerId, null) : current.ownerId;
   if (user.role === "member") {
-    if (body.ownerId !== undefined && ownerIdOf(body.ownerId, null) !== current.ownerId) {
-      return failed("FORBIDDEN", "普通成员不能修改任务负责人", 403);
+    if (ownerId !== current.ownerId) {
+      const ids = assistantIds(user);
+      if (!ownerId || !ids.includes(ownerId) || !canReassignTask({ ...user, isProduct: isProductMember(user) }, current, ids)) {
+        return failed("FORBIDDEN", "普通成员不能修改任务负责人", 403);
+      }
     }
     if (body.orgId !== undefined && String(body.orgId ?? "").trim() !== located.orgId) {
       return failed("FORBIDDEN", "普通成员不能修改任务所属组织", 403);
@@ -163,7 +175,6 @@ export function updateTask(user: User, id: string, body: Record<string, unknown>
     if (!orgId) return failed("VALIDATION_ERROR", "任务必须属于某个组织", 400);
     if (!orgIsActive(user, orgId)) return failed("VALIDATION_ERROR", "组织不存在或已解散，不能改到该组织", 400);
   }
-  const ownerId = Object.prototype.hasOwnProperty.call(body, "ownerId") ? ownerIdOf(body.ownerId, null) : current.ownerId;
   const owner = validateOwner(database, ownerId, { orgId });
   if (!owner.valid) return failed("VALIDATION_ERROR", owner.message, 400);
   /**
@@ -312,13 +323,13 @@ export function submitReview(user: User, id: string, note: string): ServiceResul
 }
 
 export function approveTask(user: User, id: string, note: string): ServiceResult<TaskView> {
-  if (!canManageTasks(user)) return failed("FORBIDDEN", "只有管理员或组织管理者可以执行此操作", 403);
+  const actor = { ...user, isProduct: isProductMember(user) };
+  if (!canManageTasks(user) && !actor.isProduct) return failed("FORBIDDEN", "只有管理员或组织管理者可以执行此操作", 403);
   const database = db();
   const located = viewable(user, id);
   if (!located.ok) return located.failure;
   const task = located.task;
-  // 验收权属于发布任务的组织管理者，管理员只作应急兜底；负责人不能自验收（D-58）
-  if (!canReviewTask(user, task)) return failed("FORBIDDEN", "只有任务发布人可以验收该任务", 403);
+  if (!canReviewTask(actor, task)) return failed("FORBIDDEN", "只有任务发布人可以验收该任务", 403);
   if (task.archivedAt) return failed("ARCHIVED", "请先恢复归档任务", 400);
   if (task.status !== "pending_review") return failed("INVALID_STATE", "只有待验收任务可以通过", 400);
   const stamp = now();
@@ -330,13 +341,14 @@ export function approveTask(user: User, id: string, note: string): ServiceResult
 }
 
 export function returnTask(user: User, id: string, body: Record<string, unknown>): ServiceResult<TaskView> {
-  if (!canManageTasks(user)) return failed("FORBIDDEN", "只有管理员或组织管理者可以执行此操作", 403);
+  const actor = { ...user, isProduct: isProductMember(user) };
+  if (!canManageTasks(user) && !actor.isProduct) return failed("FORBIDDEN", "只有管理员或组织管理者可以执行此操作", 403);
   const database = db();
   const located = viewable(user, id);
   if (!located.ok) return located.failure;
   const task = located.task;
   // 「退回」与「通过」是同一个验收动作的两面：同一条判据，不能一个收一个放（D-58）
-  if (!canReviewTask(user, task)) return failed("FORBIDDEN", "只有任务发布人可以退回该任务", 403);
+  if (!canReviewTask(actor, task)) return failed("FORBIDDEN", "只有任务发布人可以退回该任务", 403);
   if (task.archivedAt) return failed("ARCHIVED", "请先恢复归档任务", 400);
   if (task.status !== "pending_review") return failed("INVALID_STATE", "只有待验收任务可以退回", 400);
   const p = Math.min(task.progress, 99);

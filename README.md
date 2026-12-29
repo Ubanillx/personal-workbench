@@ -278,6 +278,8 @@ npm test              # 依次 test:db → test:webdav → test:api → test:aut
 npm run format:check  # 确认没有 Prettier 格式漂移
 ```
 
+开发完成后运行 `npm run verify:workbench`。脚本在临时目录构建当前工作区，用本机 Chrome 验证登录、角色权限、订单、样品、导入、筛选和 Excel 导出。加 `-- --headed` 可观看操作。每轮报告、截图、日志与表格保存在 `data/verification/` 的独立子目录。详见[浏览器验证技能](.cursor/skills/verify-personal-workbench/SKILL.md)。
+
 `npm test` 的五个环节：
 
 | 脚本          | 内容                                                                                                                                                                            | 当前基线       |
