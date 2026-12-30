@@ -553,7 +553,7 @@ export default function SamplesPage(): React.ReactElement {
                 <DatePicker style={{ width: "100%" }} />
               </Form.Item>
             </Flex>
-            <Form.Item name="imageUrl" label="产品图片" tooltip="拖拽或点击上传本地图片，保存后列表和详情直接显示预览">
+            <Form.Item name="imageUrl" label="产品图片" tooltip="拖拽、点击或复制图片后 Ctrl+V 粘贴上传，保存后列表和详情直接显示预览">
               <SampleImageUpload sampleId={detail.sample.id} />
             </Form.Item>
             <Typography.Text type="secondary">
@@ -620,7 +620,7 @@ export default function SamplesPage(): React.ReactElement {
             <DatePicker style={{ width: "100%" }} />
           </Form.Item>
         </Flex>
-        <Form.Item name="imageUrl" label="产品图片" tooltip="可拖拽或点击上传本地图片，创建后列表和详情直接显示预览">
+        <Form.Item name="imageUrl" label="产品图片" tooltip="可拖拽、点击或复制图片后 Ctrl+V 粘贴上传，创建后列表和详情直接显示预览">
           <SampleImageUpload sampleId={null} />
         </Form.Item>
         <Typography.Text type="secondary">
