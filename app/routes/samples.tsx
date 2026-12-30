@@ -198,6 +198,20 @@ type EditSampleValues = {
   requiredSampleDate?: Dayjs | null;
 };
 
+function editFormValues(detail: SampleDetailData, isAdmin: boolean): EditSampleValues {
+  return {
+    ...(isAdmin ? { orgId: detail.sample.orgId } : {}),
+    itemNo: detail.sample.itemNo,
+    sampleType: detail.sample.sampleType,
+    designer: detail.sample.designer,
+    factory: detail.sample.factory,
+    color: detail.sample.color,
+    imageUrl: detail.sample.imageUrl,
+    plannedSampleDate: detail.sample.plannedSampleDate ? dayjs(detail.sample.plannedSampleDate) : null,
+    requiredSampleDate: detail.sample.requiredSampleDate ? dayjs(detail.sample.requiredSampleDate) : null,
+  };
+}
+
 type SampleActionData = {
   ok: boolean;
   data?: { sampleId?: string; id?: string; itemNo?: string; deleted?: boolean; updated?: boolean };
@@ -222,7 +236,21 @@ export default function SamplesPage(): React.ReactElement {
 
   const sampleId = params.get("sample");
   const detail = data.detail;
+  const latestDetailRef = useRef(detail);
+  latestDetailRef.current = detail;
   const paging = useServerTable(data.samples);
+
+  useEffect(() => {
+    if (!editOpen) return;
+    const current = latestDetailRef.current;
+    if (!current) return;
+    // editForm 是页面级实例，弹窗卸载后 store 仍保留上一条样品的值（旧值优先于 initialValues），
+    // 打开时必须先 resetFields 再显式回填当前样品。
+    editForm.resetFields();
+    editForm.setFieldsValue(editFormValues(current, data.me.role === "admin"));
+    // 只随「打开」回填；detail 每次 loader 刷新都会变新对象，不能进依赖
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [editOpen, editForm]);
 
   const patch = (key: string, value: string | null): void => {
     const next = new URLSearchParams(params);
@@ -503,17 +531,7 @@ export default function SamplesPage(): React.ReactElement {
             form={editForm}
             layout="vertical"
             onFinish={submitUpdate}
-            initialValues={{
-              ...(data.me.role === "admin" ? { orgId: detail.sample.orgId } : {}),
-              itemNo: detail.sample.itemNo,
-              sampleType: detail.sample.sampleType,
-              designer: detail.sample.designer,
-              factory: detail.sample.factory,
-              color: detail.sample.color,
-              imageUrl: detail.sample.imageUrl,
-              plannedSampleDate: detail.sample.plannedSampleDate ? dayjs(detail.sample.plannedSampleDate) : null,
-              requiredSampleDate: detail.sample.requiredSampleDate ? dayjs(detail.sample.requiredSampleDate) : null,
-            }}
+            initialValues={editFormValues(detail, data.me.role === "admin")}
           >
             {data.me.role === "admin" ? (
               <Form.Item name="orgId" label="所属组织" rules={[{ required: true, message: "请选择样品所属组织" }]}>
