@@ -264,14 +264,14 @@ React Router 会将浏览器 `Origin: https://192.168.3.251` 与它比较，不�
 
 | 方法 | 路径                           | 说明                                                                                                                          |
 | ---- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| GET  | `/api/samples`                 | 当前账号可见的样品与节点；产品部本组织全部，其他组织只见关联订单的样品                                                        |
+| GET  | `/api/samples`                 | 按当前跟进人、助理关系及组织权限返回样品与节点。`q` 可搜跟进人，`dimension` 可传个人维度 ID 或 `unclassified`                 |
 | POST | `/api/samples/import`          | 《样品跟进流程》预检 / 确认导入（`.xls` / `.xlsx`，按组织、货号和工厂幂等更新）                                               |
-| GET  | `/api/samples/export`          | 与源表同构的 xlsx（20 列 + 关联订单数）                                                                                       |
+| GET  | `/api/samples/export`          | 按列表同一组 `q`、`orgId`、`dimension` 筛选导出与源表同构的 xlsx                                                              |
 | GET  | `/api/samples/template`        | 下载空白样品表模板（含填写说明页）                                                                                            |
 | POST | `/api/samples/image`           | 上传样品产品图片（multipart：`file` + 可选 `sampleId`；新建草稿不传 sampleId 时落到 pending），JPG / PNG / WebP / GIF，≤ 10MB |
 | GET  | `/api/samples/image/:id/:file` | 读取已上传的产品图片；需登录且有该样品可见权，服务端校验路径与图片类型                                                        |
 
-产品部节点勾选与基础信息编辑走 `/samples` 页面 action；订单侧「产品部样品进度」直接读样品节点状态，产品部勾选即显示完成，不需要销售额外确认。
+产品部节点勾选与基础信息编辑走 `/samples` 页面 action。`reassign` 校验 `sampleId`、`previousId` 和目标 `trackerId`，在同一事务更新跟进人与操作记录。`dimension-create`、`dimension-update`、`dimension-delete` 管理个人样品维度，`move-dimension` 将可见样品移入本人指定维度或 `unclassified`。`/samples?board=1` 按当前筛选展示完整看板。订单侧「产品部样品进度」直接读样品节点状态。
 
 `/tasks?source=samples` 的样品待办下方复用 `samplesPage` 展示可见样品概览（含已完成样品），通过独立的 `sampleOverviewQ/Page/Size` 参数搜索和分页，不调用自身 API，也不更改日常任务的筛选参数。高清图字段在订单和样品详情均显示完整可复制路径。
 

@@ -8,7 +8,7 @@
 
 ## How to get to it (user POV)
 
-跟单推进的「合同号 / PO / 货号 / 客户」和样品跟进的「货号 / 设计师 / 工厂」。
+跟单推进的「合同号 / PO / 货号 / 客户」和样品跟进的「货号 / 设计师 / 工厂 / 跟进人」。
 
 ## Driving it with Playwright
 

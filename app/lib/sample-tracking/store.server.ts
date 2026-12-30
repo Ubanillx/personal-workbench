@@ -3,7 +3,8 @@ import type { Paging } from "../paging";
 import dayjs from "dayjs";
 import { db, now, one, rows, run, type Db, type User } from "../db.server";
 import { isLeadershipUser, orderVisibilityClause } from "../order-tracking/access.server";
-import { assistantIds, isProductMember } from "../product-role.server";
+import { activeMembers, assistantIds, isProductMember } from "../product-role.server";
+import { orgIsActive } from "../session.server";
 import { SAMPLE_NODE_CATALOG, sampleNodeDefinition, sampleNodeDue } from "./catalog";
 import { notifySampleNodeDone } from "./notify.server";
 
@@ -35,6 +36,9 @@ export type SampleRow = {
   plannedSampleDate: string | null;
   requiredSampleDate: string | null;
   createdBy: string;
+  creatorName: string;
+  trackerId: string;
+  dimensionId: string;
   trackerName: string;
   createdAt: string;
   updatedAt: string;
@@ -92,6 +96,7 @@ export type OrderSampleProgress = {
 };
 
 export type SampleFilters = {
+  dimension?: string | undefined;
   q?: string | undefined;
   orgId?: string | undefined;
   sampleId?: string | undefined;
@@ -110,7 +115,7 @@ export const sampleFail = (code: string, message: string, status: number): Sampl
 /* ------------------------------------------------------------------ 可见范围 */
 
 /**
- * 样品可见性：本组织内，管理者看全部；产品员看自己与名下助理的样品；普通成员（助理）只看自己导入的样品，
+ * 样品可见性：本组织内，管理者看全部；产品员看自己与名下助理的样品；普通成员（助理）只看自己跟进的样品，
  * 助理之间互不可见。其他组织的样品只在「货号关联到自己可见订单」时只读可见。
  * 领导组全局只读，admin 全部。
  */
@@ -128,14 +133,14 @@ export function sampleVisibilityClause(user: User, alias = "s"): { clause: strin
   const owners = [user.id, ...(isProductMember(user) ? assistantIds(user) : [])];
   const ownerMarks = owners.map(() => "?").join(",");
   return {
-    clause: `((${alias}.org_id=? AND ${alias}.created_by IN (${ownerMarks})) OR (${alias}.org_id<>? AND ${linkedOrder}))`,
+    clause: `((${alias}.org_id=? AND COALESCE(${alias}.tracker_id,${alias}.created_by) IN (${ownerMarks})) OR (${alias}.org_id<>? AND ${linkedOrder}))`,
     params: [user.orgId, ...owners, user.orgId, ...order.params],
   };
 }
 
 /** 产品部本组织成员（含管理者）与 admin 可以维护样品节点；领导组只读 */
-export function canEditSample(user: User, orgId: string): boolean {
-  if (isLeadershipUser(user)) return false;
+export function canEditSample(user: User, orgId: string, leadership = isLeadershipUser(user)): boolean {
+  if (leadership) return false;
   if (user.role === "admin") return true;
   return Boolean(user.orgId) && user.orgId === orgId;
 }
@@ -143,6 +148,11 @@ export function canEditSample(user: User, orgId: string): boolean {
 function filterClause(filters: SampleFilters): { clause: string; params: unknown[] } {
   const clauses: string[] = [];
   const params: unknown[] = [];
+  if (filters.dimension === "unclassified") clauses.push("dl.dimension_id IS NULL");
+  else if (filters.dimension) {
+    clauses.push("dl.dimension_id=?");
+    params.push(filters.dimension);
+  }
   if (filters.sampleId) {
     clauses.push("s.id=?");
     params.push(filters.sampleId);
@@ -152,9 +162,9 @@ function filterClause(filters: SampleFilters): { clause: string; params: unknown
     params.push(filters.orgId);
   }
   if (filters.q) {
-    clauses.push("(s.item_no LIKE ? OR s.designer LIKE ? OR s.factory LIKE ? OR s.color LIKE ? OR s.sample_type LIKE ?)");
+    clauses.push("(s.item_no LIKE ? OR s.designer LIKE ? OR s.factory LIKE ? OR s.color LIKE ? OR s.sample_type LIKE ? OR u.name LIKE ?)");
     const like = `%${filters.q}%`;
-    params.push(like, like, like, like, like);
+    params.push(like, like, like, like, like, like);
   }
   return { clause: clauses.length ? clauses.join(" AND ") : "1=1", params };
 }
@@ -164,11 +174,14 @@ function filterClause(filters: SampleFilters): { clause: string; params: unknown
 const SAMPLE_COLUMNS = `s.id AS id, s.org_id AS orgId, org.name AS orgName, s.item_no AS itemNo,
   s.sample_type AS sampleType, s.designer AS designer, s.image_url AS imageUrl, s.factory AS factory, s.color AS color,
   s.planned_sample_date AS plannedSampleDate, s.required_sample_date AS requiredSampleDate,
-  s.created_by AS createdBy, COALESCE(u.name,'') AS trackerName, s.created_at AS createdAt, s.updated_at AS updatedAt`;
+  s.created_by AS createdBy, creator.name AS creatorName, u.id AS trackerId, u.name AS trackerName,
+  COALESCE(dl.dimension_id,'unclassified') AS dimensionId, s.created_at AS createdAt, s.updated_at AS updatedAt`;
 
 const SAMPLE_FROM = `FROM sample_products s
   JOIN organizations org ON org.id = s.org_id
-  LEFT JOIN users u ON u.id = s.created_by`;
+  JOIN users creator ON creator.id=s.created_by
+  JOIN users u ON u.id=COALESCE(s.tracker_id,s.created_by)
+  LEFT JOIN sample_dimension_links dl ON dl.sample_id=s.id AND dl.user_id=?`;
 
 function loadNodes(sampleIds: string[]): Map<string, SampleNodeRow[]> {
   const grouped = new Map<string, SampleNodeRow[]>();
@@ -297,11 +310,18 @@ function visibleLinkedCounts(sampleIds: string[], user: User): Map<string, numbe
 }
 
 function mapSampleRows(found: Record<string, unknown>[], user: User): SampleRow[] {
+  // 看板与导出可能覆盖全部样品，限制节点和订单关联查询的占位符数量。
+  if (found.length > 400) {
+    const result: SampleRow[] = [];
+    for (let i = 0; i < found.length; i += 400) result.push(...mapSampleRows(found.slice(i, i + 400), user));
+    return result;
+  }
   const ids = found.map((row) => String(row.id));
   const nodes = loadNodes(ids);
   const stats = linkedCounts(ids);
   const firstOrders = firstLinkedOrders(ids);
-  const seesAllOrders = user.role === "admin" || isLeadershipUser(user);
+  const leadership = isLeadershipUser(user);
+  const seesAllOrders = user.role === "admin" || leadership;
   const visibleStats = seesAllOrders ? stats : visibleLinkedCounts(ids, user);
   return found.map((row) => {
     const id = String(row.id);
@@ -323,13 +343,16 @@ function mapSampleRows(found: Record<string, unknown>[], user: User): SampleRow[
       plannedSampleDate: row.plannedSampleDate === null || row.plannedSampleDate === undefined ? null : String(row.plannedSampleDate),
       requiredSampleDate: row.requiredSampleDate === null || row.requiredSampleDate === undefined ? null : String(row.requiredSampleDate),
       createdBy: String(row.createdBy),
+      creatorName: String(row.creatorName),
+      trackerId: String(row.trackerId),
+      dimensionId: String(row.dimensionId),
       trackerName: String(row.trackerName ?? ""),
       createdAt: String(row.createdAt),
       updatedAt: String(row.updatedAt),
       nodes: sampleNodes,
       linkedOrderCount,
       doneNodeCount: sampleNodes.filter((node) => node.status === "done").length,
-      access: { canEdit: canEditSample(user, orgId), readOnly: isLeadershipUser(user) },
+      access: { canEdit: canEditSample(user, orgId, leadership), readOnly: leadership },
     };
   });
 }
@@ -340,24 +363,25 @@ export function listSamples(user: User, filters: SampleFilters = {}): SampleRow[
   const found = rows<Record<string, unknown>>(
     db(),
     `SELECT ${SAMPLE_COLUMNS} ${SAMPLE_FROM} WHERE ${scope.clause} AND ${filter.clause} ORDER BY s.item_no`,
+    user.id,
     ...scope.params,
     ...filter.params,
   );
   return mapSampleRows(found, user);
 }
 
-export function samplesPage(user: User, filters: SampleFilters, paging: Paging) {
+export function samplesPage(user: User, filters: SampleFilters, paging: Paging, board = false) {
   const scope = sampleVisibilityClause(user);
   const filter = filterClause(filters);
   const source = `${SAMPLE_FROM} WHERE ${scope.clause} AND ${filter.clause}`;
-  const params = [...scope.params, ...filter.params];
+  const params = [user.id, ...scope.params, ...filter.params];
   const total = Number(one<{ n: number }>(db(), `SELECT COUNT(*) AS n ${source}`, ...params)?.n ?? 0);
-  const page = Math.min(paging.page, Math.max(1, Math.ceil(total / paging.size)));
+  const page = board ? 1 : Math.min(paging.page, Math.max(1, Math.ceil(total / paging.size)));
   const found = rows<Record<string, unknown>>(
     db(),
     `SELECT ${SAMPLE_COLUMNS} ${source} ORDER BY s.item_no, s.id LIMIT ? OFFSET ?`,
     ...params,
-    paging.size,
+    board ? total : paging.size,
     (page - 1) * paging.size,
   );
   const summaries = mapSampleRows(found, user).map((sample) => ({
@@ -372,6 +396,7 @@ export function samplesPage(user: User, filters: SampleFilters, paging: Paging) 
     plannedSampleDate: sample.plannedSampleDate,
     requiredSampleDate: sample.requiredSampleDate,
     trackerName: sample.trackerName,
+    dimensionId: sample.dimensionId,
     doneNodeCount: sample.doneNodeCount,
     applicable: sample.nodes.filter((node) => node.status !== "skipped").length,
   }));
@@ -528,8 +553,10 @@ export function updateSample(
   try {
     run(
       database,
-      `UPDATE sample_products SET org_id=?, item_no=?, sample_type=?, designer=?, image_url=?, factory=?, color=?,
+      `UPDATE sample_products SET tracker_id=CASE WHEN org_id<>? THEN NULL ELSE tracker_id END,
+              org_id=?, item_no=?, sample_type=?, designer=?, image_url=?, factory=?, color=?,
               planned_sample_date=?, required_sample_date=?, updated_at=? WHERE id=?`,
+      orgId,
       orgId,
       itemNo,
       (input.sampleType ?? "").trim(),
@@ -751,7 +778,11 @@ export function getSample(
     `SELECT e.id, e.action, e.node_code AS nodeCode, n.node_name AS nodeName, e.from_status AS fromStatus,
             e.to_status AS toStatus, e.actor_name AS actorName, e.detail, e.created_at AS createdAt
        FROM sample_node_events e LEFT JOIN sample_nodes n ON n.id = e.node_id
-      WHERE e.sample_id=? ORDER BY e.created_at DESC LIMIT 80`,
+      WHERE e.sample_id=?
+      UNION ALL
+      SELECT id, 'reassign', 'tracker', '跟进人', NULL, tracker_id, actor_name, detail, created_at
+        FROM sample_assignments WHERE sample_id=? ORDER BY createdAt DESC LIMIT 80`,
+    sampleId,
     sampleId,
   );
   return {
@@ -769,6 +800,64 @@ export function getSample(
       createdAt: String(row.createdAt),
     })),
   };
+}
+
+export function sampleTrackerOptions(user: User, sample: Pick<SampleRow, "orgId" | "trackerId">) {
+  if (!canEditSample(user, sample.orgId) || !orgIsActive(user, sample.orgId)) return [];
+  if (user.role === "member" && !isProductMember(user)) return [];
+  const allowed = user.role === "member" ? new Set([user.id, ...assistantIds(user)]) : null;
+  return activeMembers(sample.orgId)
+    .filter((member) => member.id !== sample.trackerId && (!allowed || allowed.has(member.id)))
+    .map((member) => ({
+      value: member.id,
+      name: member.name,
+      label: `${member.name}（${member.username}） · ${member.role === "manager" ? "经理" : member.isProduct ? "产品员" : "成员"}`,
+    }));
+}
+
+export function reassignSample(user: User, sampleId: string, previousId: string, trackerId: string): SampleResult<{ notice: string }> {
+  if (!sampleId) return sampleFail("VALIDATION_ERROR", "请选择样品", 400);
+  const sample = listSamples(user, { sampleId })[0];
+  if (!sample) return sampleFail("NOT_FOUND", "未找到该样品", 404);
+  const target = sampleTrackerOptions(user, sample).find((option) => option.value === trackerId);
+  if (!target) return sampleFail("FORBIDDEN", "无权改派给该成员，请刷新后重新选择", 403);
+  const database = db();
+  const stamp = now();
+  database.exec("SAVEPOINT sample_assign");
+  try {
+    const changed = one(
+      database,
+      `UPDATE sample_products SET tracker_id=?, updated_at=?
+       WHERE id=? AND org_id=? AND COALESCE(tracker_id,created_by)=? RETURNING id`,
+      trackerId,
+      stamp,
+      sampleId,
+      sample.orgId,
+      previousId,
+    );
+    if (!changed) {
+      database.exec("RELEASE sample_assign");
+      return sampleFail("CONFLICT", "跟进人已变更，请刷新后重试", 409);
+    }
+    run(
+      database,
+      `INSERT INTO sample_assignments(id,sample_id,previous_id,tracker_id,actor_id,actor_name,detail,created_at)
+       VALUES(?,?,?,?,?,?,?,?)`,
+      randomUUID(),
+      sampleId,
+      previousId,
+      trackerId,
+      user.id,
+      user.name,
+      `${sample.trackerName} → ${target.name}`,
+      stamp,
+    );
+    database.exec("RELEASE sample_assign");
+    return sampleOk({ notice: `已改派给 ${target.name}` });
+  } catch (error) {
+    database.exec("ROLLBACK TO sample_assign; RELEASE sample_assign");
+    throw error;
+  }
 }
 
 /* ------------------------------------------------------------------ 产品部节点维护 */

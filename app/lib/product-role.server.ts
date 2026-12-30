@@ -38,7 +38,7 @@ export function assistantIds(user: Actor, exclusive = false): string[] {
 }
 
 type ProductMember = { id: string; name: string; username: string; role: "manager" | "member"; isProduct: number };
-function activeMembers(orgId: string) {
+export function activeMembers(orgId: string) {
   return rows<ProductMember>(
     db(),
     `SELECT u.id,u.name,u.username,m.role,m.is_product AS isProduct

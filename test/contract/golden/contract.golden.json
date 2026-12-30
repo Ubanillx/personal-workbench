@@ -1,9 +1,9 @@
 {
   "meta": {
-    "generatedAt": "2026-12-29T04:49:08.708Z",
+    "generatedAt": "2026-12-30T09:44:49.948Z",
     "entry": "npm run serve",
     "node": "22.22.2",
-    "caseCount": 467
+    "caseCount": 471
   },
   "responses": [
     {
@@ -8570,6 +8570,156 @@
           "samples": []
         }
       }
+    },
+    {
+      "name": "samples.list.unclassified",
+      "role": "memberA",
+      "request": {
+        "method": "GET",
+        "path": "/api/samples?dimension=unclassified"
+      },
+      "status": 200,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": true,
+        "data": {
+          "samples": []
+        }
+      }
+    },
+    {
+      "name": "samples.export.dimension",
+      "role": "memberA",
+      "request": {
+        "method": "GET",
+        "path": "/api/samples/export?dimension=missing"
+      },
+      "status": 400,
+      "headers": {
+        "contentType": "application/json; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": true,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": true
+      },
+      "body": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION_ERROR",
+          "message": "当前筛选下没有可导出的样品"
+        }
+      }
+    },
+    {
+      "name": "samples.reassign.missing",
+      "role": "managerA",
+      "request": {
+        "method": "POST",
+        "path": "/samples.data",
+        "body": {
+          "intent": "reassign",
+          "sampleId": "missing",
+          "previousId": "user-manager-a",
+          "trackerId": "user-member-a"
+        }
+      },
+      "status": 404,
+      "headers": {
+        "contentType": "text/x-script; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": false,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": false
+      },
+      "body": [
+        {
+          "_1": 2
+        },
+        "data",
+        {
+          "_3": 4,
+          "_5": 6
+        },
+        "ok",
+        false,
+        "error",
+        {
+          "_7": 8,
+          "_9": 10
+        },
+        "code",
+        "NOT_FOUND",
+        "message",
+        "未找到该样品"
+      ]
+    },
+    {
+      "name": "samples.move-dimension.missing",
+      "role": "memberA",
+      "request": {
+        "method": "POST",
+        "path": "/samples.data",
+        "body": {
+          "intent": "move-dimension",
+          "sampleId": "missing",
+          "dimensionId": "unclassified"
+        }
+      },
+      "status": 404,
+      "headers": {
+        "contentType": "text/x-script; charset=utf-8",
+        "contentDisposition": null,
+        "setCookie": false,
+        "csp": {
+          "present": false,
+          "upgradeInsecureRequests": false
+        },
+        "hsts": false,
+        "coop": false,
+        "xContentTypeOptions": false
+      },
+      "body": [
+        {
+          "_1": 2
+        },
+        "data",
+        {
+          "_3": 4,
+          "_5": 6
+        },
+        "ok",
+        false,
+        "error",
+        {
+          "_7": 8,
+          "_9": 10
+        },
+        "code",
+        "NOT_FOUND",
+        "message",
+        "未找到该样品"
+      ]
     },
     {
       "name": "samples.import.anon",

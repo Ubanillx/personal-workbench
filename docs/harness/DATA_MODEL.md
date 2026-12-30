@@ -122,15 +122,18 @@ P2 起 `sessionUser` 用成员表覆盖当前组织与角色（`POST /api/sessio
 `progress_percent` = 已完成 / 非不适用销售节点，全部不适用时记 100%（产品部挂载位不计入）。
 已完成与不适用都视为满足下游前置。详见 [`ORDER_TRACKING.md`](ORDER_TRACKING.md)。
 
-### 产品部样品跟进（5，迁移 035 / 036 / 037 / 040 / 041）
+### 产品部样品跟进（8，迁移 035 / 036 / 037 / 040 / 041 / 045）
 
-| 表                      | 关键字段                                                                                                          | 说明                                                                                               |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `sample_products`       | `org_id`, `item_no`, `sample_type`, `designer`, `factory`, `color`, `planned_sample_date`, `required_sample_date` | 一行 = 一个样品；唯一键为 `(org_id, item_no, factory)`，同货号不同工厂分别保存                     |
-| `sample_nodes`          | `sample_id`, `node_code`, `status`, `due_date`, `completed_at`, `completed_by`, `remark`                          | 11 个产品部跟进节点（高清图以 remark 存路径/链接）；高清图 / QA 按到样后 5 / 10 个工作日估算截止日 |
-| `sample_node_events`    | `sample_id`, `node_id`, `action`, `from_status`, `to_status`, `actor_id`                                          | 产品部完成 / 重开 / 不适用 / 恢复 / 导入的审计流水                                                 |
-| `sample_order_links`    | `(sample_id, order_id)`, `source`, `matched_at`                                                                   | 样品 ↔ 订单多对多；`item_no` 来源按货号和非空工厂名匹配，`manual` 来源由详情多选追加且导入时保留   |
-| `sample_import_batches` | `file_sha256`, `total_rows`, `success_rows`, `failed_rows`, `failure_json`                                        | 样品表每次导入的批次结果与失败行明细                                                               |
+| 表                       | 关键字段                                                                                                  | 说明                                                                                               |
+| ------------------------ | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `sample_products`        | `org_id`, `item_no`, `factory`, `created_by`, `tracker_id`, `planned_sample_date`, `required_sample_date` | 唯一键为 `(org_id, item_no, factory)`。实际跟进人为 `COALESCE(tracker_id, created_by)`             |
+| `sample_assignments`     | `sample_id`, `previous_id`, `tracker_id`, `actor_id`, `actor_name`, `detail`, `created_at`                | 每次改派记录原跟进人、新跟进人和操作人，与节点流水按时间合并显示                                   |
+| `sample_dimensions`      | `id`, `user_id`, `name`                                                                                   | 个人样品维度，同一账号内名称唯一                                                                   |
+| `sample_dimension_links` | `user_id`, `sample_id`, `dimension_id`                                                                    | 每个账号对同一样品最多一条归类。复合外键约束维度归属，删除维度后关联自动清除                       |
+| `sample_nodes`           | `sample_id`, `node_code`, `status`, `due_date`, `completed_at`, `completed_by`, `remark`                  | 11 个产品部跟进节点（高清图以 remark 存路径/链接）；高清图 / QA 按到样后 5 / 10 个工作日估算截止日 |
+| `sample_node_events`     | `sample_id`, `node_id`, `action`, `from_status`, `to_status`, `actor_id`                                  | 产品部完成 / 重开 / 不适用 / 恢复 / 导入的审计流水                                                 |
+| `sample_order_links`     | `(sample_id, order_id)`, `source`, `matched_at`                                                           | 样品 ↔ 订单多对多；`item_no` 来源按货号和非空工厂名匹配，`manual` 来源由详情多选追加且导入时保留   |
+| `sample_import_batches`  | `file_sha256`, `total_rows`, `success_rows`, `failed_rows`, `failure_json`                                | 样品表每次导入的批次结果与失败行明细                                                               |
 
 `sample_nodes.status`：`pending` / `done` / `skipped`；`progress` 由已完成 / 非不适用节点实时聚合，不存第二份。
 订单侧的「产品部样品进度」直接读 `sample_nodes.status`，产品部勾选完成即显示为完成，没有第二份确认状态；

@@ -138,7 +138,9 @@ export function TaskDimensionEditor({
   );
 }
 
-function DimensionRow({ dimension }: { dimension: TaskDimension }): React.ReactElement {
+type DimensionPage = "/tasks" | "/samples";
+
+function DimensionRow({ dimension, action }: { dimension: TaskDimension; action: DimensionPage }): React.ReactElement {
   const fetcher = useFetcher<Feedback>();
   const { modal } = AntdApp.useApp();
   const [name, setName] = useState(dimension.name);
@@ -146,7 +148,7 @@ function DimensionRow({ dimension }: { dimension: TaskDimension }): React.ReactE
   const { error } = useCrudFeedback(fetcher.data);
   const busy = fetcher.state !== "idle";
   const post = (intent: string): void => {
-    void fetcher.submit({ intent, dimensionId: dimension.id, name }, { method: "post", action: "/tasks", encType: "application/json" });
+    void fetcher.submit({ intent, dimensionId: dimension.id, name }, { method: "post", action, encType: "application/json" });
   };
   return (
     <Flex vertical gap="small">
@@ -168,7 +170,10 @@ function DimensionRow({ dimension }: { dimension: TaskDimension }): React.ReactE
           onClick={() =>
             confirmDanger(modal, {
               title: `删除维度「${dimension.name}」？`,
-              content: "只移除该维度的关联，不删除任务、不影响其他维度和本人已处理标记。没有其他维度的任务将进入未分类。",
+              content:
+                action === "/samples"
+                  ? "该维度下的样品将移回个人看板的未分类。"
+                  : "只移除该维度的关联，不删除任务、不影响其他维度和本人已处理标记。没有其他维度的任务将进入未分类。",
               okText: "删除维度",
               onOk: () => post("dimension-delete"),
             })
@@ -183,6 +188,7 @@ function DimensionRow({ dimension }: { dimension: TaskDimension }): React.ReactE
 }
 
 export function TaskDimensionManager({
+  action = "/tasks",
   open,
   onClose,
   dimensions,
@@ -190,6 +196,7 @@ export function TaskDimensionManager({
   open: boolean;
   onClose: () => void;
   dimensions: TaskDimension[];
+  action?: DimensionPage;
 }): React.ReactElement {
   const fetcher = useFetcher<Feedback>();
   const [form] = Form.useForm<{ name: string }>();
@@ -198,16 +205,15 @@ export function TaskDimensionManager({
     <Drawer open={open} onClose={onClose} title="管理个人维度" size={520}>
       <Flex vertical gap="large">
         <Typography.Text type="secondary">
-          维度和归类仅供本人使用。同一任务可加入多个维度，勾选“本人已处理”在各处同步，不改变任务进度或验收状态。
+          {action === "/samples"
+            ? "样品维度仅自己可见。每个样品可归入一个维度，拖动卡片即可更换。"
+            : "维度和归类仅供本人使用。同一任务可加入多个维度，勾选“本人已处理”在各处同步，不改变任务进度或验收状态。"}
         </Typography.Text>
         <Form
           form={form}
           layout="vertical"
           onFinish={(values) =>
-            void fetcher.submit(
-              { intent: "dimension-create", name: values.name },
-              { method: "post", action: "/tasks", encType: "application/json" },
-            )
+            void fetcher.submit({ intent: "dimension-create", name: values.name }, { method: "post", action, encType: "application/json" })
           }
         >
           <Form.Item
@@ -228,7 +234,7 @@ export function TaskDimensionManager({
           {error ? <Alert type="error" showIcon title={error} /> : null}
         </Form>
         {dimensions.length ? (
-          dimensions.map((dimension) => <DimensionRow key={dimension.id} dimension={dimension} />)
+          dimensions.map((dimension) => <DimensionRow key={dimension.id} dimension={dimension} action={action} />)
         ) : (
           <Empty description="尚未创建个人维度" />
         )}

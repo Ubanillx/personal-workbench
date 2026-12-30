@@ -10,6 +10,7 @@ export async function loader({ request }: { request: Request }): Promise<Respons
   if (!auth.ok) return auth.response;
   const params = new URL(request.url).searchParams;
   const filters: SampleFilters = {
+    dimension: params.get("dimension") || undefined,
     ...(params.get("q") ? { q: params.get("q")! } : {}),
     ...(params.get("orgId") ? { orgId: params.get("orgId")! } : {}),
   };

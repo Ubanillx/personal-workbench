@@ -4,7 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Workbook, type Worksheet } from "exceljs";
 import type { Browser, Locator, Page } from "playwright-core";
-import { ACCOUNTS, type AccountKey } from "../contract/fixture";
+import { ACCOUNTS, IDS, type AccountKey } from "../contract/fixture";
 import { capture, check, log, observe, output } from "./report";
 
 const modules = [
@@ -27,7 +27,7 @@ const modules = [
     imported: "QA-ITEM-B",
     node: "样品",
     form: "样品表",
-    search: "货号 / 设计师 / 工厂",
+    search: "货号 / 设计师 / 工厂 / 跟进人",
     empty: "还没有样品",
   },
 ] as const;
@@ -273,6 +273,53 @@ async function exportFile(page: Page, mod: Module): Promise<void> {
   log("Excel 第三行核对通过 " + mod.imported + " " + factory);
 }
 
+async function assignAndGroup(page: Page, db: DatabaseSync): Promise<void> {
+  const mod = modules[1];
+  await openList(page, mod);
+  await cell(page, mod.manual).click();
+  await page.getByRole("combobox", { name: "改派跟进人" }).click();
+  await page
+    .getByText(/阿尔法成员乙（member-a2）/u)
+    .first()
+    .click();
+  const confirm = page.getByRole("dialog", { name: "确认改派跟进人" });
+  await confirm.getByRole("button", { name: /^确\s*认$/u }).click();
+  await page.getByText("已改派给 阿尔法成员乙").waitFor();
+  await page.reload();
+  await page.getByText(/阿尔法成员甲 → 阿尔法成员乙/u).waitFor();
+  assert(await page.getByRole("checkbox", { name: mod.node, exact: true }).isChecked());
+  const stored = db.prepare("SELECT created_by,tracker_id FROM sample_products WHERE item_no=?").get(mod.manual);
+  assert.equal(stored?.created_by, IDS.userMemberA);
+  assert.equal(stored.tracker_id, IDS.userMemberA2);
+  await capture(page, "改派后保留原创建人和节点进度");
+  await openList(page, mod);
+  await search(page, mod, "阿尔法成员乙");
+  await cell(page, mod.manual).waitFor();
+  await cell(page, mod.imported).waitFor({ state: "hidden" });
+  await search(page, mod, "");
+  await page.getByRole("switch", { name: "维度看板" }).click();
+  await page.locator(".task-board").waitFor();
+  await button(page, "新建维度").click();
+  const manager = page.getByRole("dialog", { name: "管理个人维度" });
+  await manager.getByLabel("新建维度").fill("本周看样");
+  await manager.getByRole("button", { name: "新建维度" }).click();
+  await manager.getByLabel("维度名称：本周看样").waitFor();
+  await page.keyboard.press("Escape");
+  await manager.waitFor({ state: "hidden" });
+  const group = (name: string) => page.locator(".task-board-card").filter({ hasText: name });
+  const item = page.locator(".task-board-item").filter({ hasText: mod.manual });
+  await item.dragTo(group("本周看样"));
+  await page.getByText("已移至「本周看样」").waitFor();
+  await page.reload();
+  await waitForHydration(page, "管理维度");
+  await group("本周看样").getByText(mod.manual).waitFor();
+  await group("未分类").getByText(mod.imported).waitFor();
+  await capture(page, "拖动样品后刷新，个人维度持久化");
+  await item.dragTo(group("未分类"));
+  await page.getByText("已移回未分类").waitFor();
+  await group("未分类").getByText(mod.manual).waitFor();
+}
+
 export async function drive(browser: Browser, baseURL: string, databasePath: string): Promise<void> {
   const db = new DatabaseSync(databasePath, { readOnly: true });
   async function scenario(id: string, title: string, role: AccountKey, action: (page: Page) => Promise<void>): Promise<void> {
@@ -319,6 +366,18 @@ export async function drive(browser: Browser, baseURL: string, databasePath: str
       await scenario("filter-" + mod.route, mod.name + "命中、空结果、清空", "memberA", (page) => filter(page, mod));
       await scenario("export-" + mod.route, mod.name + "筛选导出与 Excel 内容", "memberA", (page) => exportFile(page, mod));
     }
+    await scenario("sample-board", "经理改派样品、按跟进人搜索、拖动维度并刷新", "managerA", (page) => assignAndGroup(page, db));
+    await scenario("sample-assignee", "新跟进人接收样品并独立管理维度", "memberA2", async (page) => {
+      await openList(page, modules[1]);
+      await cell(page, modules[1].manual).click();
+      assert(await page.getByRole("checkbox", { name: modules[1].node, exact: true }).isChecked());
+      assert.equal(await page.getByRole("combobox", { name: "改派跟进人" }).count(), 0);
+      await openList(page, modules[1]);
+      await page.getByRole("switch", { name: "维度看板" }).click();
+      await page.locator(".task-board").getByText(modules[1].manual).waitFor();
+      assert.equal(await page.locator(".task-board-card").count(), 1);
+      await capture(page, "新跟进人仅见本人样品和个人维度");
+    });
   } finally {
     db.close();
   }

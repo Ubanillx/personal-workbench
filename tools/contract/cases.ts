@@ -772,6 +772,22 @@ export const CASES: ContractCase[] = [
   { name: "samples.list.anon", role: "anon", method: "GET", path: "/api/samples" },
   { name: "samples.list.memberA", role: "memberA", method: "GET", path: "/api/samples" },
   { name: "samples.list.managerA", role: "managerA", method: "GET", path: "/api/samples" },
+  { name: "samples.list.unclassified", role: "memberA", method: "GET", path: "/api/samples?dimension=unclassified" },
+  { name: "samples.export.dimension", role: "memberA", method: "GET", path: "/api/samples/export?dimension=missing" },
+  {
+    name: "samples.reassign.missing",
+    role: "managerA",
+    method: "POST",
+    path: "/samples.data",
+    body: { intent: "reassign", sampleId: "missing", previousId: "user-manager-a", trackerId: "user-member-a" },
+  },
+  {
+    name: "samples.move-dimension.missing",
+    role: "memberA",
+    method: "POST",
+    path: "/samples.data",
+    body: { intent: "move-dimension", sampleId: "missing", dimensionId: "unclassified" },
+  },
   { name: "samples.import.anon", role: "anon", method: "POST", path: "/api/samples/import" },
   {
     name: "samples.import.memberA.invalid-file",

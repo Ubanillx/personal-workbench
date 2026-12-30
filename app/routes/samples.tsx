@@ -1,5 +1,7 @@
 import type React from "react";
 import { SampleImagePreview, SampleImageThumb } from "../components/sample-image";
+import { SampleBoard } from "../components/sample-board";
+import { TaskDimensionManager } from "../components/task-dimensions";
 import { SampleImageUpload } from "../components/sample-image-upload";
 import { SampleResourceLink } from "../components/sample-resource-link";
 import { useEffect, useRef, useState } from "react";
@@ -23,6 +25,7 @@ import {
   Select,
   Space,
   Spin,
+  Switch,
   Table,
   Tag,
   Typography,
@@ -35,6 +38,7 @@ import {
   MoreOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SettingOutlined,
   RightOutlined,
 } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
@@ -49,10 +53,13 @@ import { readPayload } from "../lib/form.server";
 import { listOrganizations } from "../lib/organization.server";
 import { isLeadershipUser } from "../lib/order-tracking/access.server";
 import { adoptPendingSampleImage } from "../lib/sample-tracking/images.server";
+import { manageSampleDimension, moveSample, sampleDimensions } from "../lib/sample-tracking/dimensions.server";
 import {
   createSample,
   deleteSample,
   getSample,
+  reassignSample,
+  sampleTrackerOptions,
   samplesPage,
   updateSample,
   updateSampleNode,
@@ -69,6 +76,7 @@ const SampleTrackingImportDrawer = lazy(async () => ({
 }));
 
 const EVENT_LABEL: Record<string, string> = {
+  reassign: "改派",
   complete: "完成",
   reopen: "重开",
   skip: "不适用",
@@ -87,12 +95,16 @@ function nodeTone(node: SampleNodeRow): { label: string; color: string } {
 export async function loader({ request }: { request: Request }) {
   const user = requireUserOrRedirect(request);
   const url = new URL(request.url);
+  const board = url.searchParams.get("board") === "1";
+  const dimensions = sampleDimensions(user);
+  const dimension = url.searchParams.get("dimension");
   const filters: SampleFilters = {
+    dimension: dimension === "unclassified" || dimensions.some((item) => item.id === dimension) ? dimension! : undefined,
     ...(url.searchParams.get("q") ? { q: url.searchParams.get("q")! } : {}),
     ...(url.searchParams.get("orgId") ? { orgId: url.searchParams.get("orgId")! } : {}),
   };
   const sampleId = url.searchParams.get("sample");
-  const samples = samplesPage(user, filters, pagingOf(url.searchParams, 20));
+  const samples = samplesPage(user, filters, pagingOf(url.searchParams, 20), board);
   const detail = sampleId ? getSample(user, sampleId) : null;
   const leadership = isLeadershipUser(user);
   const canDeleteSample = detail
@@ -108,6 +120,9 @@ export async function loader({ request }: { request: Request }) {
   return {
     me: { id: user.id, name: user.name, role: user.role, orgId: user.orgId },
     filters,
+    board,
+    dimensions,
+    trackers: detail ? sampleTrackerOptions(user, detail.sample) : [],
     samples,
     detail,
     canDeleteSample,
@@ -120,6 +135,17 @@ export async function action({ request }: { request: Request }): Promise<Respons
   const user = requireUserOrRedirect(request);
   const payload = await readPayload(request);
   const intent = String(payload.intent);
+  if (intent === "dimension-create" || intent === "dimension-update" || intent === "dimension-delete") {
+    return Response.json(manageSampleDimension(user, intent, String(payload.dimensionId ?? ""), payload.name));
+  }
+  if (intent === "move-dimension" || intent === "reassign") {
+    const id = String(payload.sampleId ?? "");
+    const result =
+      intent === "move-dimension"
+        ? moveSample(user, id, String(payload.dimensionId ?? ""))
+        : reassignSample(user, id, String(payload.previousId ?? ""), String(payload.trackerId ?? ""));
+    return result.ok ? ok(result.data) : fail(result.code, result.message, result.status);
+  }
   if (intent === "create-sample") {
     const result = createSample(user, {
       ...(typeof payload.orgId === "string" && payload.orgId ? { orgId: payload.orgId } : {}),
@@ -214,7 +240,7 @@ function editFormValues(detail: SampleDetailData, isAdmin: boolean): EditSampleV
 
 type SampleActionData = {
   ok: boolean;
-  data?: { sampleId?: string; id?: string; itemNo?: string; deleted?: boolean; updated?: boolean };
+  data?: { notice?: string; sampleId?: string; id?: string; itemNo?: string; deleted?: boolean; updated?: boolean };
   error?: { message?: string };
 };
 
@@ -227,6 +253,7 @@ export default function SamplesPage(): React.ReactElement {
   const fetcher = useFetcher<SampleActionData>();
   const { message } = AntdApp.useApp();
   const [importOpen, setImportOpen] = useState(false);
+  const [dimensionsOpen, setDimensionsOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm] = Form.useForm<CreateSampleValues>();
   const [editOpen, setEditOpen] = useState(false);
@@ -264,7 +291,9 @@ export default function SamplesPage(): React.ReactElement {
     if (fetcher.state !== "idle" || !fetcher.data || handledAction.current === fetcher.data) return;
     handledAction.current = fetcher.data;
     if (fetcher.data.ok) {
-      if (fetcher.data.data?.deleted) {
+      if (fetcher.data.data?.notice) {
+        void message.success(fetcher.data.data.notice);
+      } else if (fetcher.data.data?.deleted) {
         void message.success("样品已删除");
         patch("sample", null);
       } else if (fetcher.data.data?.updated) {
@@ -351,10 +380,17 @@ export default function SamplesPage(): React.ReactElement {
   };
 
   const exportUrl = `/api/samples/export?${new URLSearchParams({
+    ...(data.filters.dimension ? { dimension: data.filters.dimension } : {}),
     ...(data.filters.q ? { q: data.filters.q } : {}),
     ...(data.filters.orgId ? { orgId: data.filters.orgId } : {}),
   }).toString()}`;
 
+  const groups = [{ id: "unclassified", name: "未分类" }, ...data.dimensions];
+  const groupNames = new Map(groups.map((group) => [group.id, group.name]));
+  const writing = fetcher.state !== "idle";
+  const move = (id: string, dimensionId: string) => {
+    void fetcher.submit({ intent: "move-dimension", sampleId: id, dimensionId }, { method: "post", encType: "application/json" });
+  };
   const columns: TableColumnsType<SampleSummary> = [
     {
       title: "货号",
@@ -368,6 +404,11 @@ export default function SamplesPage(): React.ReactElement {
             <Typography.Text strong>{value}</Typography.Text>
             <Space size={4} wrap>
               {row.linkedOrderCount ? <Tag color="blue">{row.linkedOrderCount} 单</Tag> : <Tag>未关联</Tag>}
+              {row.dimensionId !== "unclassified" && (
+                <Tag color="cyan" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>
+                  {groupNames.get(row.dimensionId)}
+                </Tag>
+              )}
             </Space>
           </Flex>
         </Flex>
@@ -451,13 +492,20 @@ export default function SamplesPage(): React.ReactElement {
       />
 
       <Card size="small">
-        <Flex wrap gap="small" align="center" justify="space-between">
+        <Flex wrap gap="small" align="center">
           <Input.Search
             allowClear
-            placeholder="货号 / 设计师 / 工厂"
-            style={{ width: 260 }}
+            placeholder="货号 / 设计师 / 工厂 / 跟进人"
+            style={{ width: 284, maxWidth: "100%" }}
             defaultValue={data.filters.q ?? ""}
             onSearch={(value) => patch("q", value.trim() || null)}
+          />
+          <Select
+            aria-label="筛选样品维度"
+            style={{ width: 170 }}
+            value={data.filters.dimension ?? "all"}
+            options={[{ value: "all", label: "全部维度" }, ...groups.map((group) => ({ value: group.id, label: group.name }))]}
+            onChange={(value) => patch("dimension", value === "all" ? null : value)}
           />
           {data.organizations.length > 1 ? (
             <Select
@@ -470,20 +518,45 @@ export default function SamplesPage(): React.ReactElement {
               onChange={(value) => patch("orgId", (value as string | undefined) ?? null)}
             />
           ) : null}
+          <Space size={6}>
+            <Switch aria-label="维度看板" size="small" checked={data.board} onChange={(checked) => patch("board", checked ? "1" : null)} />
+            维度看板
+          </Space>
+          <Button icon={<SettingOutlined />} onClick={() => setDimensionsOpen(true)}>
+            {data.dimensions.length ? "管理维度" : "新建维度"}
+          </Button>
+          {data.board && (
+            <Typography.Text type="secondary">
+              共 {data.samples.total} 个样品 · 维度仅自己可见
+              {data.dimensions.length && !data.filters.dimension ? " · 拖动样品更换维度" : ""}
+            </Typography.Text>
+          )}
         </Flex>
       </Card>
 
+      <TaskDimensionManager action="/samples" open={dimensionsOpen} onClose={() => setDimensionsOpen(false)} dimensions={data.dimensions} />
       <Spin spinning={busy}>
-        <Table<SampleSummary>
-          {...table}
-          rowKey="id"
-          size="middle"
-          dataSource={data.samples.rows}
-          pagination={{ ...paging.pagination, showTotal: (total) => `共 ${total} 个样品` }}
-          onChange={paging.onTableChange}
-          locale={{ emptyText: <Empty description="还没有样品：产品部可导入《样品跟进流程》" /> }}
-          onRow={(row) => ({ onClick: () => patch("sample", row.id) })}
-        />
+        {data.board ? (
+          <SampleBoard
+            samples={data.samples.rows}
+            groups={groups}
+            filter={data.filters.dimension}
+            busy={busy || writing}
+            open={(id) => patch("sample", id)}
+            move={move}
+          />
+        ) : (
+          <Table<SampleSummary>
+            {...table}
+            rowKey="id"
+            size="middle"
+            dataSource={data.samples.rows}
+            pagination={{ ...paging.pagination, showTotal: (total) => `共 ${total} 个样品` }}
+            onChange={paging.onTableChange}
+            locale={{ emptyText: <Empty description="还没有样品：产品部可导入《样品跟进流程》" /> }}
+            onRow={(row) => ({ onClick: () => patch("sample", row.id) })}
+          />
+        )}
       </Spin>
 
       <Drawer
@@ -495,8 +568,18 @@ export default function SamplesPage(): React.ReactElement {
       >
         {detail ? (
           <SampleDetail
+            key={detail.sample.id}
             detail={detail}
-            busy={fetcher.state !== "idle"}
+            busy={writing}
+            trackers={data.trackers}
+            onAssign={(trackerId) =>
+              void fetcher.submit(
+                { intent: "reassign", sampleId: detail.sample.id, previousId: detail.sample.trackerId, trackerId },
+                { method: "post", encType: "application/json" },
+              )
+            }
+            groups={groups}
+            onMove={(dimensionId) => move(detail.sample.id, dimensionId)}
             onSubmit={submitNode}
             canDelete={data.canDeleteSample}
             onDelete={submitDeleteSample}
@@ -701,6 +784,10 @@ function SampleLinkNodeRow({
 
 function SampleDetail({
   detail,
+  trackers,
+  onAssign,
+  groups,
+  onMove,
   busy,
   onSubmit,
   canDelete,
@@ -708,6 +795,10 @@ function SampleDetail({
   onEdit,
 }: {
   detail: SampleDetailData;
+  trackers: { value: string; label: string }[];
+  onAssign: (trackerId: string) => void;
+  groups: { id: string; name: string }[];
+  onMove: (dimensionId: string) => void;
   busy: boolean;
   onSubmit: (row: SampleRow, node: SampleNodeRow, actionName: "complete" | "reopen" | "skip" | "restore", remark?: string) => void;
   canDelete: boolean;
@@ -738,6 +829,54 @@ function SampleDetail({
           ) : null
         }
         items={[
+          {
+            key: "tracker",
+            label: "跟进人",
+            children: (
+              <Space wrap>
+                <Typography.Text strong>{sample.trackerName}</Typography.Text>
+                {trackers.length > 0 && (
+                  <Select
+                    aria-label="改派跟进人"
+                    placeholder="改派给…"
+                    value={null}
+                    disabled={!editable}
+                    style={{ width: 150 }}
+                    popupMatchSelectWidth={280}
+                    showSearch={{ optionFilterProp: "label" }}
+                    options={trackers}
+                    onChange={(id: string) =>
+                      confirmAction(
+                        "确认改派跟进人",
+                        `将「${sample.itemNo}」从 ${sample.trackerName} 改派给 ${trackers.find((item) => item.value === id)?.label}？已完成的节点会保留。`,
+                        () => onAssign(id),
+                      )
+                    }
+                  />
+                )}
+              </Space>
+            ),
+          },
+          { key: "creator", label: "导入 / 新建人", children: sample.creatorName },
+          ...(groups.length > 1
+            ? [
+                {
+                  key: "dimension",
+                  label: "个人维度",
+                  span: 2,
+                  children: (
+                    <Select
+                      aria-label="样品个人维度"
+                      style={{ width: 200, maxWidth: "100%" }}
+                      disabled={busy}
+                      value={sample.dimensionId}
+                      options={groups.map((group) => ({ value: group.id, label: group.name }))}
+                      onChange={onMove}
+                    />
+                  ),
+                },
+              ]
+            : []),
           { key: "itemNo", label: "货号", children: sample.itemNo },
           { key: "org", label: "所属组织", children: sample.orgName || "—" },
           { key: "type", label: "样品类型", children: sample.sampleType || "—" },
