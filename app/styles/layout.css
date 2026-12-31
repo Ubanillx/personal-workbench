@@ -315,7 +315,12 @@ body {
   vertical-align: bottom;
 }
 
-@media (max-width: 991px) {
+@media (max-width: 991.98px) {
+  /* 首屏尚未触发 Sider 的 onBreakpoint，只有用户主动展开后才显示导航。 */
+  .app-sider:not(.is-open) {
+    visibility: hidden;
+  }
+
   .app-sider {
     position: fixed !important;
     top: 60px;

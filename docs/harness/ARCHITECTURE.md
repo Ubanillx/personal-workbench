@@ -355,6 +355,8 @@ SSE 的 `notification` 事件重新鉴权并校验任务可见性；`resync` 事
 
 UI 层统一使用 **antd v6**（`antd@6.6.3` + `@ant-design/icons@6.3.4`）：`app/root.tsx` 用 `ConfigProvider`（`locale=zh_CN`、`theme.token.colorPrimary=#1677ff`）与 `AntdApp` 包裹整棵树，反馈组件一律走 `AntdApp.useApp()`。组件 API 规范、v6 差异清单与 `antd lint` 门禁见 `CODE_STYLE.md` 第 10 节。
 
+刷新页面时，`Layout` 为每次服务端渲染创建独立的 `@ant-design/cssinjs` 缓存。`InitialStyles` 在子组件注册样式后提取首屏 CSS，React 19 将样式放入 `<head>`，浏览器在脚本加载前即可按主题绘制侧栏和正文。窄屏侧栏默认隐藏，用户展开导航后显示。
+
 | 文件                                       | 职责                                                                                                                                                                                                                                                        |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `app/root.tsx`                             | 入口外壳：`ConfigProvider`(zh_CN + 主题) → `AntdApp` → antd `Layout`（Sider 导航 + Header 实时通知铃铛/用户/退出）+ `Outlet`                                                                                                                                |

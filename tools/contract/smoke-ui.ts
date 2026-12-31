@@ -237,6 +237,13 @@ async function main(): Promise<void> {
 
     const home = await fetch(`${base}/`, { headers: { cookie } });
     const homeHtml = await home.text();
+    const homeHead = homeHtml.split("</head>", 1)[0] ?? "";
+    check(
+      "首页首屏包含侧栏布局、菜单选中样式和主题变量",
+      homeHead.includes(".ant-layout-has-sider") &&
+        homeHead.includes(".ant-menu-item-selected") &&
+        homeHead.includes("--ant-menu-item-height:"),
+    );
     check("带会话 GET / 返回 200", home.status === 200, `status=${home.status}`);
     for (const needle of ["每日概览", "未完成任务", "待办清单", "退出"]) {
       check(`首页含「${needle}」`, homeHtml.includes(needle));

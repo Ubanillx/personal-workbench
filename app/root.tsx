@@ -17,6 +17,7 @@ import {
   type ThemeConfig,
 } from "antd";
 import zhCN from "antd/locale/zh_CN";
+import { createCache, extractStyle, StyleProvider } from "@ant-design/cssinjs";
 import {
   CalendarOutlined,
   CheckSquareOutlined,
@@ -193,6 +194,7 @@ export async function loader({ request }: { request: Request }) {
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
+  const [cache] = useState(createCache);
   return (
     <html lang="zh-CN">
       <head>
@@ -206,11 +208,24 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <Links />
       </head>
       <body>
-        {children}
+        <StyleProvider cache={cache}>
+          {children}
+          <InitialStyles cache={cache} />
+        </StyleProvider>
         <ScrollRestoration />
         <Scripts />
       </body>
     </html>
+  );
+}
+
+// 在页面组件注册样式后提取本次请求的 CSS。React 19 通过 href 和 precedence 将其提前到 head。
+function InitialStyles({ cache }: { cache: ReturnType<typeof createCache> }) {
+  if (!import.meta.env.SSR) return null;
+  return (
+    <style href="antd-initial" precedence="antd">
+      {extractStyle(cache, { plain: true })}
+    </style>
   );
 }
 
@@ -278,7 +293,7 @@ function AuthenticatedShell({
       <AntdLayout.Sider
         theme="light"
         width={228}
-        className="app-sider"
+        className={mobile && !collapsed ? "app-sider is-open" : "app-sider"}
         breakpoint="lg"
         collapsedWidth={0}
         collapsed={collapsed}
